@@ -1,0 +1,17 @@
+# viewport 600x1000
+# The first lesson is playable using touch from the title.
+until 450 ▶ Play
+touch ▶ Play
+until 150 Choose a mode
+touch =Learn
+until 150 Serve a guest
+touch =Serve a guest
+frames 170
+touch =Objective
+until 100 Serve the waiting guest.
+touch =Stations
+until 100 =Serve
+touch =Serve
+until 400 Lesson complete!
+until 400 Total
+save acer-learn-results

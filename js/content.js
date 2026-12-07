@@ -266,7 +266,7 @@
       spawnSec: [6, 9], patienceSec: [22, 30], maxQueue: 3,
       price: 8, tipMax: 6, startCapacity: 2, maxCapacity: 5, maxHelpers: 3,
       maxStoves: 3, expandSize: 2, costs: DEFAULT_COSTS,
-      mechanics: allMechanics(), ranked: true, endless: false, par: { score: 200 }
+      mechanics: { capacity: true, helper: true, stove: true, expand: true, undo: false, hint: true }, ranked: true, endless: false, par: { score: 200 }
     }, over || {});
   }
 
@@ -322,6 +322,213 @@
     };
   }
 
+  // ---------- dining-room campaign ----------
+
+  var STARTING_RECIPES = ['soup', 'grill'];
+  var DINING_ROOMS = [
+    {
+      id: 'counter', name: 'Counter Kitchen', days: 3, unlock: null, theme: 'ember',
+      grid: { w: 9, h: 7 }, entrance: [7, 6],
+      tables: [[2, 2], [4, 2], [6, 2], [2, 4], [4, 4], [6, 4]],
+      stoves: [[1, 0], [3, 0], [5, 0]],
+      prepStations: { cold: { x: 0, y: 1 }, hot: { x: 0, y: 3 } },
+      seatNames: ['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5', 'Table 6'],
+      startSeats: 3, startStoves: 2, spawnSec: [10, 13], patienceSec: [40, 48],
+      goals: [25, 40, 55], extrasFrom: 1, equipment: { belt: false, chain: false, chores: true }
+    },
+    {
+      id: 'banquet', name: 'Banquet Hall', days: 3, unlock: 'bake', theme: 'noir',
+      grid: { w: 11, h: 9 }, entrance: [9, 8],
+      tables: [[3, 3], [5, 3], [7, 3], [3, 5], [5, 5], [7, 5], [3, 7], [7, 7]],
+      stoves: [[1, 1], [1, 3], [1, 5], [1, 7]],
+      prepStations: { cold: { x: 0, y: 2 }, hot: { x: 0, y: 4 } },
+      seatNames: ['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5', 'Table 6', 'Table 7', 'Table 8'],
+      startSeats: 4, startStoves: 2, spawnSec: [8, 12], patienceSec: [35, 43],
+      goals: [55, 65, 75], extrasFrom: 0, equipment: { belt: false, chain: true, chores: true }
+    },
+    {
+      id: 'terrace', name: 'Garden Terrace', days: 3, unlock: null, theme: 'mint',
+      grid: { w: 13, h: 7 }, entrance: [1, 6],
+      tables: [[10, 2], [8, 2], [9, 5], [7, 5], [4, 2], [5, 5], [2, 2], [3, 5]],
+      stoves: [[12, 1], [12, 3], [11, 0], [10, 0]],
+      prepStations: { cold: { x: 12, y: 4 }, hot: { x: 12, y: 6 } },
+      seatNames: ['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5', 'Table 6', 'Table 7', 'Table 8'],
+      startSeats: 4, startStoves: 3, spawnSec: [7, 11], patienceSec: [30, 40],
+      goals: [65, 75, 90], extrasFrom: 0, equipment: { belt: true, chain: true, chores: true }
+    }
+  ];
+
+  var HOUSE_STYLES = [
+    { id: 'plain', name: 'Plain room', patience: 0, party: 0, cost: 0 },
+    { id: 'art', name: 'Wall art', patience: 5, party: 0, cost: 12 },
+    { id: 'wallpaper', name: 'Warm wallpaper', patience: 3, party: 8, cost: 8 },
+    { id: 'host', name: 'Door host', patience: 2, party: 25, cost: 16 }
+  ];
+  var SERVICE_PACES = [
+    { id: 'balanced', name: 'Balanced service', spawn: 0, patience: 0, price: 8, cook: 100, queue: 4 },
+    { id: 'fast', name: 'Fast service', spawn: -2, patience: -2, price: 6, cook: 80, queue: 5 },
+    { id: 'careful', name: 'Careful service', spawn: 2, patience: 3, price: 11, cook: 125, queue: 3 }
+  ];
+  var SHIFT_TRADEOFFS = [
+    { id: 'steady', name: 'No tradeoff', cook: 0, tips: 0, patience: 0 },
+    { id: 'hot', name: 'Hot pass', cook: -25, tips: -3, patience: 0 },
+    { id: 'calm', name: 'Unhurried welcome', cook: 20, tips: 0, patience: 8 }
+  ];
+
+  var CAMPAIGN_DAYS = DINING_ROOMS.reduce(function (sum, room) { return sum + room.days; }, 0);
+
+  function campaignRoom(run) {
+    var day = run.day;
+    for (var i = 0; i < DINING_ROOMS.length; i++) {
+      var room = DINING_ROOMS[i];
+      if (day < room.days) return room;
+      day -= room.days;
+    }
+    return null;
+  }
+
+  function roomDay(run, room) {
+    var firstDay = 0;
+    for (var i = 0; DINING_ROOMS[i] !== room; i++) firstDay += DINING_ROOMS[i].days;
+    return run.day - firstDay;
+  }
+
+  function recipeUnlocks(day) {
+    var unlocked = STARTING_RECIPES.slice();
+    var firstDay = 0;
+    DINING_ROOMS.forEach(function (room) {
+      if (room.unlock && day >= firstDay) unlocked.push(room.unlock);
+      firstDay += room.days;
+    });
+    return unlocked;
+  }
+
+  function choice(options, id) {
+    return options.find(function (option) { return option.id === id; }) || options[0];
+  }
+
+  function campaignPlan(run, proposed) {
+    var room = campaignRoom(run) || DINING_ROOMS[DINING_ROOMS.length - 1];
+    var unlocked = recipeUnlocks(run.day);
+    var saved = run.plan || {};
+    var current = Object.assign({}, saved, proposed);
+    var seatNumbers = room.tables.map(function (_, index) { return index; });
+    function picks(allowed, selected) {
+      return Array.isArray(selected) ? allowed.filter(function (item) { return selected.includes(item); }) : [];
+    }
+    var menu = picks(unlocked, current.menu);
+    if (menu.length < 2) menu = picks(unlocked, saved.menu);
+    var seats = picks(seatNumbers, current.seats);
+    if (!seats.length) seats = picks(seatNumbers, saved.seats);
+    return {
+      menu: menu.length >= 2 ? menu : unlocked,
+      seats: seats.length ? seats : seatNumbers.slice(0, room.startSeats),
+      style: choice(HOUSE_STYLES, current.style).id,
+      pace: choice(SERVICE_PACES, current.pace).id,
+      tradeoff: choice(SHIFT_TRADEOFFS, current.tradeoff).id
+    };
+  }
+
+  function createCampaign(seed, now) {
+    seed >>>= 0;
+    var startedAt = Number.isFinite(now) && now >= 0 ? Math.floor(now) : Date.now();
+    var run = {
+      v: 1, id: 'run-' + seed.toString(36) + '-' + startedAt.toString(36), seed: seed,
+      day: 0, startedAt: startedAt, updatedAt: startedAt, unlocked: recipeUnlocks(0), results: []
+    };
+    run.plan = campaignPlan(run);
+    return run;
+  }
+
+  function planCampaignDay(run, proposed, now) {
+    var stamp = Number.isSafeInteger(now) ? now : Date.now();
+    return Object.assign({}, run, { plan: campaignPlan(run, proposed), updatedAt: Math.max(run.updatedAt + 1, stamp) });
+  }
+
+  function campaignCfg(run, proposed) {
+    var room = campaignRoom(run);
+    if (!room) return null;
+    var day = roomDay(run, room);
+    var plan = campaignPlan(run, proposed);
+    var pace = choice(SERVICE_PACES, plan.pace);
+    var style = choice(HOUSE_STYLES, plan.style);
+    var tradeoff = choice(SHIFT_TRADEOFFS, plan.tradeoff);
+    return {
+      id: 'campaign-' + (run.day + 1), version: CONTENT_VERSION, kind: 'campaign', name: room.name,
+      seed: RNG.hashString('bistro-' + run.seed + '-service-' + run.day),
+      campaignRunId: run.id, campaignDay: run.day, campaignPlan: plan, roomDay: day,
+      daySec: 120, goal: room.goals[day], coins: 36 + day * 10 - style.cost,
+      grid: Object.assign({}, room.grid), openTables: plan.seats.length, closedTables: room.tables.length - plan.seats.length,
+      stoves: room.startStoves, maxStoves: room.stoves.length, maxHelpers: 3, startCapacity: 3, maxCapacity: 6, expandSize: 1,
+      spawnSec: room.spawnSec.map(function (seconds) { return seconds + pace.spawn; }),
+      patienceSec: room.patienceSec.map(function (seconds) { return seconds + style.patience + pace.patience + tradeoff.patience; }),
+      maxQueue: pace.queue, price: pace.price, tipMax: 6 + tradeoff.tips,
+      costs: DEFAULT_COSTS, mechanics: allMechanics(), ranked: false, endless: false,
+      theme: room.theme, houseStyle: style.id, equipment: Object.assign({}, room.equipment),
+      roomLayout: {
+        id: room.id, openSeats: plan.seats.slice(), entrance: room.entrance.slice(),
+        tables: room.tables.map(function (tile) { return tile.slice(); }),
+        stoves: room.stoves.map(function (tile) { return tile.slice(); }),
+        prepStations: { cold: Object.assign({}, room.prepStations.cold), hot: Object.assign({}, room.prepStations.hot) }
+      },
+      kitchen: {
+        menu: plan.menu.slice(), extras: day >= room.extrasFrom, prep: true,
+        cookPercent: pace.cook + tradeoff.cook, largerPartyPercent: style.party
+      },
+      par: { score: Math.round(room.goals[day] * 1.25) }
+    };
+  }
+
+  function finishCampaignDay(run, cfg, terminal, now) {
+    if (!terminal || !terminal.win || !cfg || cfg.kind !== 'campaign'
+        || cfg.campaignRunId !== run.id || cfg.campaignDay !== run.day || !campaignRoom(run)) return run;
+    var day = run.day + 1;
+    var unlocked = recipeUnlocks(day);
+    var summary = { day: run.day, room: campaignRoom(run).id, score: terminal.score.total, served: terminal.score.served };
+    var endTime = Number.isFinite(now) ? Math.floor(now) : Date.now();
+    var next = Object.assign({}, run, {
+      day: day, unlocked: unlocked, updatedAt: Math.max(run.updatedAt + 1, endTime),
+      results: run.results.concat(summary), plan: null
+    });
+    var previous = campaignPlan(run, cfg.campaignPlan);
+    previous.menu = previous.menu.concat(unlocked.filter(function (dish) { return !run.unlocked.includes(dish); }));
+    if (campaignRoom(next) !== campaignRoom(run)) previous.seats = [];
+    next.plan = campaignPlan(next, previous);
+    return next;
+  }
+
+  function normalizeCampaign(run) {
+    if (!run || run.v !== 1 || !Number.isInteger(run.seed) || run.seed !== (run.seed >>> 0)
+        || !Number.isSafeInteger(run.day) || run.day < 0 || run.day > CAMPAIGN_DAYS
+        || !Number.isSafeInteger(run.startedAt) || run.startedAt < 0
+        || !Number.isSafeInteger(run.updatedAt) || run.updatedAt < run.startedAt
+        || !Array.isArray(run.results) || run.results.length !== run.day
+        || run.id !== 'run-' + run.seed.toString(36) + '-' + run.startedAt.toString(36)) return null;
+    var results = [];
+    for (var day = 0; day < run.day; day++) {
+      var result = run.results[day];
+      var room = campaignRoom({ day: day });
+      if (!result || result.day !== day || result.room !== room.id || !Number.isSafeInteger(result.score)
+          || !Number.isSafeInteger(result.served) || result.served < 0) return null;
+      results.push({ day: day, room: room.id, score: result.score, served: result.served });
+    }
+    var restored = {
+      v: 1, id: run.id, seed: run.seed, day: run.day, startedAt: run.startedAt, updatedAt: run.updatedAt,
+      unlocked: recipeUnlocks(run.day), results: results
+    };
+    restored.plan = campaignPlan(restored, run.plan);
+    return restored;
+  }
+
+  function mergeCampaigns(remote, local) {
+    var incoming = normalizeCampaign(remote);
+    var current = normalizeCampaign(local);
+    if (!incoming || !current) return current || incoming;
+    if (incoming.id === current.id && incoming.day !== current.day) return incoming.day > current.day ? incoming : current;
+    if (incoming.startedAt !== current.startedAt) return incoming.startedAt > current.startedAt ? incoming : current;
+    return incoming.updatedAt > current.updatedAt ? incoming : current;
+  }
+
   // ---------- daily (one shared seed + ruleset per UTC day) ----------
 
   function dailyCfg(dateStr) { // 'YYYY-MM-DD' (UTC)
@@ -343,7 +550,7 @@
       spawnSec: [spawnLo, spawnHi], patienceSec: [patLo, patLo + 8],
       maxQueue: 4, price: 8, tipMax: 6, startCapacity: 2, maxCapacity: 5,
       maxHelpers: 3, maxStoves: 3, expandSize: 2, costs: DEFAULT_COSTS,
-      mechanics: allMechanics(), ranked: true, endless: false,
+      mechanics: { capacity: true, helper: true, stove: true, expand: true, undo: false, hint: true }, ranked: true, endless: false,
       par: { score: Math.round(goal * 1.25) }
     };
   }
@@ -353,10 +560,12 @@
   function rivalScores(cfg) {
     var rng = RNG.derive((cfg.seed >>> 0) ^ 0x5bd1e995, RNG.STREAM_DECOR);
     var base = cfg.goal > 0 ? cfg.goal : 150;
+    var pool = RIVAL_NAMES.slice();
     var out = [];
     for (var i = 0; i < 5; i++) {
+      var pick = rng.int(pool.length);
       out.push({
-        name: RIVAL_NAMES[rng.int(RIVAL_NAMES.length)],
+        name: pool.splice(pick, 1)[0],
         score: Math.max(10, Math.round(base * (0.6 + rng.next() * 0.9)))
       });
     }
@@ -405,6 +614,23 @@
     if (cfg.stoves < 1) errors.push('no stoves: soft lock');
     var spots = Math.floor((cfg.grid.w - 2) / 2) * Math.max(1, Math.floor((cfg.grid.h - 2) / 2));
     if (cfg.openTables + cfg.closedTables > spots) errors.push('too many tables for grid');
+    if (cfg.roomLayout) {
+      var layout = cfg.roomLayout;
+      if (layout.tables.length !== cfg.openTables + cfg.closedTables) errors.push('room has an inconsistent table count');
+      if (layout.stoves.length < cfg.maxStoves) errors.push('room has too few stove positions');
+      if (layout.openSeats.length !== cfg.openTables || new Set(layout.openSeats).size !== cfg.openTables
+          || layout.openSeats.some(function (seat) { return !Number.isInteger(seat) || seat < 0 || seat >= layout.tables.length; }))
+        errors.push('room has an inconsistent seating plan');
+      var tiles = layout.tables.concat(layout.stoves, [layout.entrance]).concat(
+        Object.values(layout.prepStations).map(function (pan) { return [pan.x, pan.y]; })
+      );
+      if (tiles.some(function (tile) {
+        return !Number.isInteger(tile[0]) || !Number.isInteger(tile[1])
+          || tile[0] < 0 || tile[0] >= cfg.grid.w || tile[1] < 0 || tile[1] >= cfg.grid.h;
+      })) errors.push('room has a station outside the floor');
+      if (new Set(tiles.map(function (tile) { return tile.join(','); })).size !== tiles.length)
+        errors.push('room has overlapping stations');
+    }
     if (cfg.daySec < 30 || cfg.daySec > 900) errors.push('unbounded/absurd duration');
     if (cfg.goal > 0) {
       var avgSpawn = (cfg.spawnSec[0] + cfg.spawnSec[1]) / 2;
@@ -426,6 +652,10 @@
     ['calm', 'normal', 'rush'].forEach(function (d) {
       report['practice-' + d] = validateCfg(practiceCfg(d, 1));
     });
+    for (var day = 0; day < CAMPAIGN_DAYS; day++) {
+      var cfg = campaignCfg({ seed: 1, day: day });
+      report[cfg.id] = validateCfg(cfg);
+    }
     report['daily-sample'] = validateCfg(dailyCfg('2026-01-15'));
     return report;
   }
@@ -438,6 +668,19 @@
     CHALLENGES: CHALLENGES,
     PRACTICE: PRACTICE,
     THEMES: THEMES,
+    DINING_ROOMS: DINING_ROOMS,
+    HOUSE_STYLES: HOUSE_STYLES,
+    SERVICE_PACES: SERVICE_PACES,
+    SHIFT_TRADEOFFS: SHIFT_TRADEOFFS,
+    CAMPAIGN_DAYS: CAMPAIGN_DAYS,
+    createCampaign: createCampaign,
+    campaignRoom: campaignRoom,
+    campaignPlan: campaignPlan,
+    planCampaignDay: planCampaignDay,
+    campaignCfg: campaignCfg,
+    finishCampaignDay: finishCampaignDay,
+    normalizeCampaign: normalizeCampaign,
+    mergeCampaigns: mergeCampaigns,
     practiceCfg: practiceCfg,
     dailyCfg: dailyCfg,
     rivalScores: rivalScores,

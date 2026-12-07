@@ -1,0 +1,37 @@
+# viewport 600x1000
+# Portrait Acer layout (1200x2000 at 2x). Use only native finger input.
+until 450 =Service run
+save acer-title
+touch =Service run
+until 180 Counter Kitchen
+expect Recipe book
+touch =Table 2
+until 60 2 tables
+touch =Table 4
+until 60 3 tables
+save acer-plan
+touch =Start service
+until 500 Table 1: Soup
+touch =Kitchen
+until 150 Chop for Soup
+touch =Chop for Soup
+until 260 The kitchen is still cooking
+until 550 Take Soup
+save acer-prep
+touch =Stations
+until 150 =Serve
+touch =Serve
+until 250 Eating
+save acer-served
+touch =Kitchen
+until 150 Mix for Grill plate
+touch =Mix for Grill plate
+until 550 Take Grill plate
+until 1100 Table 1: Grill plate
+touch =Stations
+until 150 =Serve
+touch =Serve
+until 650 Goal reached!
+save acer-results
+touch =Service plan
+until 300 Service 2 of 9

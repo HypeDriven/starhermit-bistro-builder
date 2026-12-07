@@ -1,0 +1,24 @@
+# viewport 600x1000
+# Learn: Serve a guest. The tray chip shows the carried dish, a Pick up tap with
+# nothing in the kitchen points at the waiting table instead of failing, and the
+# Stations Serve then fulfills the order.
+until 450 ▶ Play
+touch ▶ Play
+until 150 Choose a mode
+touch =Learn
+until 150 Serve a guest
+touch =Serve a guest
+until 100 Serve a guest
+touch =Pick up
+until 60 service is paused
+frames 170
+expect 1/2
+touch =Pick up
+until 60 A guest is waiting at table 1.
+save acer-learn-carry
+touch =Stations
+until 100 =Serve
+touch =Serve
+until 400 Lesson complete!
+until 400 Total
+save acer-learn-carry-results

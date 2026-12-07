@@ -101,6 +101,10 @@ export function syncState(): "offline" | "saving" | "synced" | "error" {
   if (st === "loading" || st === "uploading" || st === "foreign" || saves.status() === "pending") return "saving";
   return "synced";
 }
+export function importingSave(): boolean {
+  const state = saves.state();
+  return !!player() && (state === "loading" || state === "foreign");
+}
 export function flush(): void { void saves.flush().catch(() => undefined); }
 
 // --- the game's settings -----------------------------------------------------------------

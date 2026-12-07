@@ -2,10 +2,11 @@
  * Never stores credentials or tokens. Browser global: window.BBStore.
  */
 (function (root, factory) {
-  var api = factory(root);
+  var content = (typeof module === 'object' && module.exports) ? require('./content.js') : root.BBContent;
+  var api = factory(root, content);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.BBStore = api;
-})(typeof self !== 'undefined' ? self : this, function (root) {
+})(typeof self !== 'undefined' ? self : this, function (root, content) {
   'use strict';
 
   var SAVE_VERSION = 1;
@@ -38,6 +39,7 @@
       dailiesDone: {},         // dateStr -> score
       practiceBest: {},        // difficulty -> score
       achievements: {},        // key -> unlockedAtMs
+      campaign: null,          // the current multi-room kitchen run
       stats: { rounds: 0, wins: 0, served: 0, lost: 0, hires: 0,
                expansions: 0, bestScore: 0, playMs: 0, dailyStreak: 0, lastDaily: '' },
       cosmetics: { theme: 'ember' }
@@ -68,6 +70,7 @@
     doc.v = SAVE_VERSION;
     doc.settings = copySettings(doc.settings);
     doc.progress = Object.assign(defaultProgress(), doc.progress || {});
+    doc.progress.campaign = content.normalizeCampaign(doc.progress.campaign);
     return doc;
   }
 
@@ -99,6 +102,7 @@
     ['tutorialDone', 'journeyStars', 'journeyBest', 'challengeBest', 'dailiesDone', 'practiceBest', 'stats'].forEach(function (k) {
       out.progress[k] = mergeMap(rp[k] || {}, lp[k] || {});
     });
+    out.progress.campaign = content.mergeCampaigns(rp.campaign, lp.campaign);
     var ach = {}, key;
     for (key in rp.achievements) ach[key] = rp.achievements[key];
     for (key in lp.achievements) ach[key] = ach[key] ? Math.min(ach[key], lp.achievements[key]) : lp.achievements[key];

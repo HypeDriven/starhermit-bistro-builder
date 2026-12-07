@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const S = require('../js/store.js');
 const M = require('../js/migrate.js');
+const C = require('../js/content.js');
 
 /** The browser build's cloud save text: S.save's wrapped string. */
 function browserSave(doc) {
@@ -15,6 +16,75 @@ function browserSave(doc) {
   return JSON.stringify({ sum: S.checksum(payload), payload });
 }
 const plain = (o) => JSON.parse(JSON.stringify(o));
+const wonService = { win: true, score: { total: 72, served: 6 } };
+
+test('a campaign plan changes selected seats, kitchen timing, earnings, and patience', () => {
+  const run = C.createCampaign(42, 100);
+  const base = C.campaignCfg(run);
+  const plan = C.planCampaignDay(run, { menu: ['soup', 'grill', 'bake'], seats: [4, 1, 1, 99], style: 'host', pace: 'fast', tradeoff: 'hot' }, 120);
+  const shift = C.campaignCfg(plan);
+  assert.deepEqual(shift.kitchen.menu, ['soup', 'grill']);
+  assert.deepEqual(shift.roomLayout.openSeats, [1, 4]);
+  assert.deepEqual(shift.roomLayout.tables, base.roomLayout.tables);
+  assert.equal(shift.openTables, 2);
+  assert.equal(shift.closedTables, 4);
+  assert.equal(shift.maxQueue, 5);
+  assert.ok(shift.kitchen.cookPercent < base.kitchen.cookPercent);
+  assert.ok(shift.spawnSec[0] < base.spawnSec[0]);
+  assert.ok(shift.price < base.price);
+  assert.ok(shift.tipMax < base.tipMax);
+  assert.ok(shift.coins < base.coins);
+  assert.equal(shift.kitchen.largerPartyPercent, 25);
+  const careful = C.campaignCfg(run, { pace: 'careful', style: 'art', tradeoff: 'calm' });
+  assert.ok(careful.patienceSec[0] > base.patienceSec[0]);
+  assert.ok(careful.kitchen.cookPercent > base.kitchen.cookPercent);
+  assert.ok(careful.price > base.price);
+  assert.ok(careful.spawnSec[0] > base.spawnSec[0]);
+  assert.deepEqual(C.validateCfg(shift), []);
+});
+
+test('campaign continues through three rooms, retaining unlocked dishes on later menus', () => {
+  let run = C.createCampaign(42, 100);
+  const opening = C.campaignCfg(run);
+  assert.strictEqual(C.finishCampaignDay(run, opening, { win: false }), run);
+  const rooms = [];
+  for (let day = 0; day < C.CAMPAIGN_DAYS; day++) {
+    const cfg = C.campaignCfg(run);
+    assert.deepEqual(C.validateCfg(cfg), []);
+    assert.deepEqual(C.campaignCfg(run), cfg);
+    assert.equal(cfg.campaignDay, day);
+    rooms.push(cfg.roomLayout.id);
+    const next = C.finishCampaignDay(run, cfg, wonService, 200 + day);
+    assert.equal(next.day, day + 1);
+    assert.strictEqual(C.finishCampaignDay(next, cfg, wonService), next);
+    if (day >= 2) assert.ok(next.unlocked.includes('bake'));
+    if (day >= 3) assert.ok(cfg.kitchen.menu.includes('bake'));
+    run = next;
+  }
+  assert.equal(C.campaignRoom(run), null);
+  assert.equal(C.campaignCfg(run), null);
+  assert.deepEqual(rooms, ['counter', 'counter', 'counter', 'banquet', 'banquet', 'banquet', 'terrace', 'terrace', 'terrace']);
+  assert.equal(run.results.length, 9);
+});
+
+test('a campaign reopens with the same service and avoids rolling back across device saves', () => {
+  const p = S.fresh().progress;
+  const stale = S.fresh().progress;
+  const start = C.createCampaign(42, 100);
+  const day = C.campaignCfg(start);
+  p.campaign = C.finishCampaignDay(start, day, wonService, 130);
+  stale.campaign = C.planCampaignDay(start, { style: 'wallpaper' }, 140);
+  const restored = M.progressFromSave(plain(M.saveDoc(p)));
+  assert.deepEqual(restored.campaign, p.campaign);
+  assert.deepEqual(C.campaignCfg(restored.campaign), C.campaignCfg(p.campaign));
+  assert.equal(M.mergeProgress(p, stale).campaign.day, 1);
+  assert.equal(M.mergeProgress(stale, p).campaign.day, 1);
+  stale.campaign = C.createCampaign(84, 150);
+  assert.equal(M.mergeProgress(p, stale).campaign.seed, 84);
+  const corrupt = plain(M.saveDoc(p));
+  corrupt.progress.campaign.results.length = 0;
+  assert.equal(M.progressFromSave(corrupt).campaign, null);
+});
 
 test('the browser build\'s cloud save reads back whole', () => {
   const doc = S.fresh();

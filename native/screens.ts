@@ -40,13 +40,14 @@ import { clipboard, frame } from "starhermit:engine";
 import * as ui from "starhermit:ui";
 import { requestSignIn } from "starhermit:platform";
 import { TextureLoader, type Texture } from "starhermit:scene";
-import { Content, Rules, Store, type BoardEntry, type Cfg, type Item, type State, type Table } from "./classic.ts";
+import { Content, Rules, Store, type BoardEntry, type Cfg, type Dish, type Guest, type Item, type ServiceOption, type State, type Table } from "./classic.ts";
 import { t, tx } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
-  app, backToContext, buyLabel, cfgName, dispatch, doHint, endGame, fmtClock, game, hintText, keysText, lessonStepText,
-  nextStage, pauseGame, playAgain, resumeGame, serveTable, settings, showScreen, starsFor, startGame, startPractice,
+  app, backToContext, buyLabel, cfgName, countdownLabel, dispatch, doHint, endGame, fmtClock, game, hintText, keyName, keysText, lessonStepText,
+  nextLesson, nextStage, pauseGame, pickupTap, playAgain, restartCurrent, resumeGame, serveTable, settings, showScreen, starsFor, startGame, startPractice,
+  campaignRun, changeServicePlan, dishName, kitchenActionLabel, openCampaign, restartCampaign, startCampaignDay,
   toast, toggleSpeed, undo, utcDate, type ScreenName,
 } from "./main.ts";
 
@@ -97,19 +98,21 @@ function para(text: string, width: number, cls?: string, id?: string, center = f
   else u.paragraph(text, width);
 }
 
+const TALL_SCREENS = new Set(["help", "results", "profile", "settings", "modes", "learn", "campaign", "journey", "challenge"]);
 /** A full-window screen (the browser's `.screen` over `.sheet`): its content
  * centred, scrolling from the top when taller than the window. */
 function screen(key: string, L: Layout, build: (width: number) => void, width = cw(L, 720), spacing = 12, align: "start" | "center" = "start"): void {
-  const avail = L.lh - (L.portrait ? 26 : 38);
-  const h = lastHeight.get(key) ?? 0;
+  const pad = L.portrait ? 16 : 22;
+  const avail = Math.max(120, L.lh - pad * 2);
+  const h = lastHeight.get(key) ?? (TALL_SCREENS.has(key) ? avail + 1 : 0);
   ui.place(`scr-${key}`, "top-start", () => {
     const body = (): void => {
       const r = ui.column(`${key}-body`, () => build(width), { width, spacing, align });
       lastHeight.set(key, r.height / L.sc);
     };
     if (h > avail) ui.scrollArea(`${key}-scroll`, { width: Math.min(L.lw - 8, width + 16), height: avail }, body);
-    else ui.column(`${key}-center`, body, { height: avail, justify: h > avail * 0.7 ? "start" : "center", align: "center" });
-  }, { style: "screen", width: L.lw, height: L.lh, align: "center" });
+    else ui.column(`${key}-center`, body, { height: avail, justify: h > avail * 0.72 ? "start" : "center", align: "center" });
+  }, { style: "screen", width: L.lw, height: L.lh, align: "center", padding: { top: pad, bottom: pad } });
 }
 function heading(text: string, cls = "screen-h"): void { ui.style(__l10nStyle(cls)).heading(text); }
 function backBtn(id: string, text: string, act: () => void): void { button({ id, text, act }); }
@@ -134,6 +137,7 @@ function firstLabel(name: ScreenName): string | null {
   switch (name) {
     case "title": return t("title.play");
     case "modes": return t("mode.learn");
+    case "campaign": return null;
     case "learn": return t("l.serve", null, "Serve a guest");
     case "journey": return t("jcell.aria", { n: 1, name: cfgName(Content.JOURNEY[0]), stars: platform.progress.journeyStars[Content.JOURNEY[0]!.id] ?? 0 });
     case "practice": return t("pd.calm");
@@ -160,6 +164,7 @@ function drawScreensImmediate(): void {
     switch (app.screen) {
       case "title": titleScreen(L); break;
       case "modes": modesScreen(L); break;
+      case "campaign": campaignScreen(L); break;
       case "learn": learnScreen(L); break;
       case "journey": journeyScreen(L); break;
       case "practice": practiceScreen(L); break;
@@ -186,19 +191,31 @@ function hud(L: Layout, st: State): void {
   const g = game!;
   const cfg = g.cfg;
   // --- header status bar
-  const chips: { id: string; label: string; value: string; cls: string }[] = [
-    { id: "chip-coins", label: t("chip.coins"), value: String(st.coins), cls: "chip-value" },
+  const hasUpgrades = (["capacity", "helper", "stove", "expand"] as Item[]).some((it) => cfg.mechanics[it]);
+  const chips: { id: string; label: string; value: string; cls: string }[] = [];
+  if (hasUpgrades) chips.push({ id: "chip-coins", label: t("chip.coins"), value: String(st.coins), cls: "chip-value" });
+  chips.push(
     { id: "chip-earned", label: t("chip.earned"), value: st.earned + (cfg.goal > 0 ? "/" + cfg.goal : ""), cls: cfg.goal > 0 && st.earned >= cfg.goal ? "chip-ok" : "chip-value" },
     { id: "chip-clock", label: "", value: fmtClock(Math.max(0, (st.dayTicks - st.tick) * Rules.TICK_MS)), cls: (st.dayTicks - st.tick) * Rules.TICK_MS < 30000 ? "chip-low" : "chip-value" },
     { id: "chip-served", label: t("chip.served"), value: String(st.score.served), cls: "chip-value" },
-  ];
-  const chipW = (c: (typeof chips)[number]): number => (c.label ? textWidth(c.label, "chip-label") + 5 : 0) + textWidth(c.value, c.cls) + 26;
+  );
+  // The carried dishes (the Pick up icon, no new text); lit while the tray holds one.
+  const carried = st.waiters[0]!;
+  chips.push({ id: "chip-tray", label: "", value: `🍽 ${carried.carrying}/${carried.capacity}`, cls: carried.carrying > 0 ? "chip-ok" : "chip-value" });
   const compact = !L.wide;
   const docked = compact && !!settings.boardMirror;
+  if (compact && !docked && !st.kitchen) {
+    chips.push({ id: "chip-stock", label: t("service.kitchen", null, "Kitchen"), value: String(st.stock), cls: st.stock > 0 ? "chip-ok" : "chip-value" });
+  }
+  if (g.streak >= 2) {
+    chips.push({ id: "chip-streak", label: "", value: `★ ×${g.streak}`, cls: "chip-ok" });
+  }
+  const chipW = (c: (typeof chips)[number]): number => (c.label ? textWidth(c.label, "chip-label") + 5 : 0) + textWidth(c.value, c.cls) + 26;
+  const canBuyAny = (["capacity", "helper", "stove", "expand"] as Item[]).some((it) => cfg.mechanics[it] && Rules.buyInfo(st, it).ok);
   const btns: Btn[] = [];
   if (compact) {
     btns.push({ id: "btn-drawer-left", text: t("rail.objective"), style: ["btn", "btn-icon", "btn-small"], act: () => { app.drawer = app.drawer === "left" ? null : "left"; } });
-    if (!docked) btns.push({ id: "btn-drawer-right", text: t("rail.stations"), style: ["btn", "btn-icon", "btn-small"], act: () => { app.drawer = app.drawer === "right" ? null : "right"; } });
+    if (!docked) btns.push({ id: "btn-drawer-right", text: t("rail.stations"), style: ["btn", "btn-icon", "btn-small", ...(canBuyAny ? ["btn-primary"] : [])], act: () => { app.drawer = app.drawer === "right" ? null : "right"; } });
   }
   btns.push({ id: "btn-menu", text: t("aria.menu"), style: ["btn", "btn-icon", "btn-small"], act: () => { if (game && !game.over) pauseGame(); else showScreen("title"); } });
   const brandW = textWidth("Bistro Builder", "brand") + (L.portrait ? 0 : textWidth(t("shell.sub"), "brand-sub") + 8);
@@ -206,11 +223,18 @@ function hud(L: Layout, st: State): void {
   const chipsW = chips.reduce((n, c) => n + chipW(c) + 9.6, 0);
   const inner = L.lw - 25.6;
   const oneRow = brandW + chipsW + btnsW + 20 <= inner;
-  const chipRow = (label: string): void => {
+  const brandFits = brandW + btnsW + 12 <= inner;
+  const drawChip = (c: (typeof chips)[number]): void => {
+    ui.row(c.id, () => {
+      if (c.label) ui.style(__l10nStyle("chip-label")).label(c.label);
+      ui.style(__l10nStyle(c.cls)).id(`${c.id}-v`).label(c.value);
+    }, { style: "stat-chip", spacing: 5, align: "center" });
+  };
+  const chipRow = (label: string, subset: (typeof chips) = chips): void => {
     // the chips wrap (they never cut off)
     const rows: (typeof chips)[] = [[]];
     let used = 0;
-    for (const c of chips) {
+    for (const c of subset) {
       const w = chipW(c);
       if (rows[rows.length - 1]!.length && used + w + 9.6 > inner) { rows.push([]); used = 0; }
       used += w + 9.6;
@@ -218,12 +242,7 @@ function hud(L: Layout, st: State): void {
     }
     ui.column(label, () => {
       rows.forEach((row, ri) => ui.row(`${label}-${ri}`, () => {
-        for (const c of row) {
-          ui.row(c.id, () => {
-            if (c.label) ui.style(__l10nStyle("chip-label")).label(c.label);
-            ui.style(__l10nStyle(c.cls)).id(`${c.id}-v`).label(c.value);
-          }, { style: "stat-chip", spacing: 5, align: "center" });
-        }
+        for (const c of row) drawChip(c);
       }, { spacing: 9.6, align: "center" }));
     }, { spacing: 6 });
   };
@@ -233,20 +252,30 @@ function hud(L: Layout, st: State): void {
       if (!L.portrait) ui.style(__l10nStyle("brand-sub")).label(t("shell.sub"));
     }, { spacing: 8, align: "center" });
   };
-  const buttons = (): void => {
+  const buttons = (width?: number): void => {
     ui.row("top-btns", () => {
       for (const b of btns) { if (ui.style(...__l10nStyle(b.style!)).id(b.id).button(b.text)) { b.act(); ui.setFocus(null); } }
-    }, { spacing: 8, align: "center" });
+    }, { spacing: 8, align: "center", ...(width ? { width, wrap: true, justify: "end" } : {}) });
   };
+  const clockChip = chips.find((c) => c.id === "chip-clock");
   const top = ui.place("topbar", "top-start", () => {
     if (oneRow) {
       ui.row("top-row", () => { brand(); chipRow("chips"); ui.spacer(); buttons(); }, { width: inner, spacing: 9.6, align: "center" });
     } else {
       ui.column("top-col", () => {
-        ui.row("top-row", () => { brand(); ui.spacer(); buttons(); }, { width: inner, spacing: 9.6, align: "center" });
-        chipRow("chips");
+        if (brandFits) {
+          ui.row("top-row", () => { brand(); ui.spacer(); buttons(); }, { width: inner, spacing: 9.6, align: "center" });
+          chipRow("chips");
+        } else if (clockChip && chipW(clockChip) + btnsW + 12 <= inner) {
+          ui.row("top-row", () => { drawChip(clockChip); ui.spacer(); buttons(); }, { width: inner, spacing: 8, align: "center" });
+          chipRow("chips", chips.filter((c) => c.id !== "chip-clock"));
+        } else {
+          buttons(inner);
+          chipRow("chips");
+        }
       }, { spacing: 6, width: inner });
     }
+    if (st.kitchen && compact && !docked) serviceOrders(st, inner);
   }, { style: "topbar", width: L.lw });
   topH = top.height / L.sc;
 
@@ -259,23 +288,68 @@ function hud(L: Layout, st: State): void {
   const objX = leftHanded ? L.lw - leftW : 0;
   const staX = leftHanded ? 0 : L.lw - rightW;
   if (leftW) rail("rail-left", objX, topH, leftW, railH, "rail", () => objectiveRail(leftW - 25.6, st));
-  if (rightW) rail("rail-right", staX, topH, rightW, railH, "rail", () => stationsRail(rightW - 25.6, st));
+  if (rightW) rail("rail-right", staX, topH, rightW, railH, "rail", () => stationsRail(rightW - 25.6, st, L.wide));
   const occL = (leftHanded ? rightW : leftW), occR = (leftHanded ? leftW : rightW);
   pf.x = occL; pf.y = topH; pf.w = Math.max(1, L.lw - occL - occR); pf.h = Math.max(1, railH);
 
   // --- the action tray over the playfield
+  const kb = (action: string): string => (L.wide ? ` [${keyName(action)}]` : "");
   const items: Btn[] = [
-    { id: "btn-pickup", text: tx("hud.pickup"), act: () => dispatch({ type: "pickup" }) },
-    { id: "btn-hint", text: tx("hud.hint"), act: doHint },
+    { id: "btn-pickup", text: tx("hud.pickup") + kb("pickup"), act: pickupTap },
+    { id: "btn-hint", text: tx("hud.hint") + kb("hint"), act: doHint },
   ];
-  if (cfg.mechanics.undo) items.push({ id: "btn-rewind", text: tx("hud.rewind"), act: undo });
-  items.push({ id: "btn-speed", text: tx("hud.speed") + (g.speed === 2 ? " 2×" : ""), act: toggleSpeed });
-  items.push({ id: "btn-pause", text: tx("hud.pause"), act: pauseGame });
+  if (cfg.kitchen?.prep && compact && !docked) {
+    items[0] = { id: "btn-kitchen", text: t("service.kitchen", null, "Kitchen"), act: () => { app.drawer = app.drawer === "kitchen" ? null : "kitchen"; } };
+  }
+  if (cfg.mechanics.undo) items.push({ id: "btn-rewind", text: tx("hud.rewind") + kb("undo"), act: undo });
+  items.push({ id: "btn-speed", text: tx("hud.speed") + (g.speed === 2 ? " 2×" : " 1×") + kb("speed"), act: toggleSpeed });
+  if (!L.portrait) items.push({ id: "btn-pause", text: tx("hud.pause") + kb("pause"), act: pauseGame });
+  const canPickNow = st.stock > 0 && carried.carrying < carried.capacity;
+  const anyWaitingNow = st.tables.some((tb) => tb.open && st.guests.some((gu) => gu.tableId === tb.id && gu.status === "seated"));
   const tap = (b: Btn, width: number | null): void => {
-    const s: ui.Style = width != null ? { width } : {};
-    if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-hud"), __l10nStyle(s)).id(b.id).button(b.text)) { b.act(); ui.setFocus(null); }
+    const baseStyle: ui.Style = width != null ? { width } : {};
+    if (L.portrait && items.length >= 4) Object.assign(baseStyle, { padding: { start: 4, end: 4, top: 8, bottom: 8 }, text: { size: 13 } });
+    const dimPickup = b.id === "btn-pickup" && !canPickNow;
+    const speedActive = b.id === "btn-speed" && g.speed === 2;
+    const primary = b.id === "btn-pickup" && canPickNow && !anyWaitingNow;
+    const cls = primary ? ["btn", "btn-hud", "btn-primary"] : ["btn", "btn-hud"];
+    if (dimPickup) baseStyle.opacity = 0.58;
+    if (speedActive) {
+      baseStyle.border = { width: 2, color: "$accent" };
+      baseStyle.text = { ...(baseStyle.text ?? {}), color: "$accent" };
+    }
+    if (ui.style(...__l10nStyle(cls), __l10nStyle(baseStyle)).id(b.id).button(b.text)) { b.act(); ui.setFocus(null); }
   };
   let camRect = { ...pf };
+  const liveHint = (): string => {
+    const h = Rules.hint(st);
+    if (g.countdown && h.key === "hint.upgrade") return t("banner.start");
+    return hintText(h);
+  };
+  // Compact/portrait always-visible status/lesson strip above the 3D room (hidden once round/lesson ends)
+  let stripH = 0;
+  if (compact && !L.shortLand && !app.screen && !g.over && g.lessonEndIn < 0) {
+    const sw = pf.w - 20;
+    const sr = ui.place("compact-strip", { anchor: "top-start", x: pf.x + 10, y: pf.y + 8 }, () => {
+      ui.column("compact-strip-body", () => {
+        if (g.lesson && g.lesson.steps[g.lesson.step]) {
+          const titleLine = t("lesson.prefix", { title: t("l." + g.lesson!.id, null, g.lesson!.title) }).replace(/\s*[—–-]\s*$/, "");
+          para(titleLine, sw - 16, "lesson-strong", "strip-lesson-title");
+          para(lessonStepText(), sw - 16, "lesson-text", "strip-lesson-text");
+        } else {
+          if (cfg.goal > 0) {
+            const frac = Math.min(1, st.earned / cfg.goal);
+            ui.stack("strip-progress", () => {
+              ui.column("strip-progress-fill", () => undefined, { style: "progress-fill", width: Math.max(frac > 0 ? 8 : 0, (sw - 16) * frac), height: 6 });
+            }, { style: "progress-track", width: sw - 16, height: 6, align: "start" });
+          }
+          para(liveHint(), sw - 16, "hint-line", "strip-hint");
+        }
+      }, { style: g.lesson ? "lesson-step" : "objective", width: sw, spacing: 4 });
+    });
+    stripH = sr.height / L.sc + 12;
+    camRect = { ...camRect, y: camRect.y + stripH, h: Math.max(1, camRect.h - stripH) };
+  }
   if (L.shortLand) {
     const colW = Math.min(pf.w * 0.4, Math.max(...items.map((b) => buttonWidth(b.text, ["btn", "btn-hud"]))));
     const r = ui.place("tray", { anchor: "top-start", x: pf.x + pf.w - colW - 6.4, y: pf.y + pf.h / 2 - (lastHeight.get("tray") ?? 200) / 2 }, () => {
@@ -283,15 +357,16 @@ function hud(L: Layout, st: State): void {
     });
     lastHeight.set("tray", r.height / L.sc);
     trayH = 0;
-    camRect = { ...pf, w: Math.max(1, pf.w - colW - 12) };
+    camRect = { ...camRect, w: Math.max(1, camRect.w - colW - 12) };
   } else {
     const avail = pf.w - 16;
     let rows: Btn[][];
     let width: number | null = null;
     if (L.portrait) {
-      // phones: three to a row across the thumb zone
-      width = Math.floor((avail - 2 * 8) / 3);
-      rows = [items.slice(0, 3), items.slice(3)];
+      // phones: fit up to 4 buttons on 1 crisp single row across the thumb zone
+      const cols = Math.min(items.length, 4);
+      width = Math.floor((avail - (cols - 1) * 6) / cols);
+      rows = items.length <= 4 ? [items] : [items.slice(0, 3), items.slice(3)];
     } else {
       rows = [[]];
       let used = 0;
@@ -302,21 +377,64 @@ function hud(L: Layout, st: State): void {
         rows[rows.length - 1]!.push(b);
       }
     }
+    // Portrait quick-serve row right above the thumb tray whenever guests are waiting and serveable
+    const quickTables = L.portrait && !app.screen && (st.stock + carried.carrying > 0)
+      ? st.tables.filter((tb) => tb.open && st.guests.some((gu) => gu.tableId === tb.id && gu.status === "seated")).slice(0, 4)
+      : [];
     const h = lastHeight.get("tray") ?? 52;
     const r = ui.place("tray", { anchor: "top-start", x: pf.x + 8, y: pf.y + pf.h - h - 9.6 }, () => {
       ui.column("tray-col", () => {
-        rows.forEach((row, i) => ui.row(`tray-${i}`, () => { for (const b of row) tap(b, width); }, { spacing: 8 }));
+        if (quickTables.length) {
+          ui.row("quick-serve-row", () => {
+            for (const tb of quickTables) {
+              const gu = st.guests.find((x) => x.tableId === tb.id && x.status === "seated")!;
+              const urgent = gu.patience / gu.maxPatience < 0.3;
+              const lbl = `${t("m.serve")} ${tb.id + 1} · ${Math.ceil(gu.patience / 10)}s`;
+              if (ui.style(...__l10nStyle(["btn", "btn-small", "btn-primary"])).id(`quick-table-${tb.id}`).button(urgent ? `! ${lbl}` : lbl, { disabled: !!g.countdown })) {
+                serveTable(tb.id);
+                ui.setFocus(null);
+              }
+            }
+          }, { spacing: 6, wrap: true, width: avail, justify: "center" });
+        }
+        rows.forEach((row, i) => ui.row(`tray-${i}`, () => { for (const b of row) tap(b, width); }, { spacing: L.portrait ? 6 : 8 }));
       }, { spacing: 8, align: "center", width: avail });
     });
     lastHeight.set("tray", r.height / L.sc);
     trayH = r.height / L.sc + 9.6;
-    camRect = { ...pf, h: Math.max(1, pf.h - trayH) };
+    camRect = { ...camRect, h: Math.max(1, camRect.h - trayH) };
+  }
+  app.toastOffset = Math.ceil(trayH) + (L.portrait && anyWaitingNow ? 26 : 16);
+
+  // --- floating world-projected coin / tip / streak popups
+  const tNow = frame().time;
+  if (g.pops.length && !app.screen) {
+    for (let i = g.pops.length - 1; i >= 0; i--) {
+      const pop = g.pops[i]!;
+      const age = tNow - pop.born;
+      if (age >= pop.dur) { g.pops.splice(i, 1); continue; }
+      const frac = Math.min(1, Math.max(0, age / pop.dur));
+      const proj = pop.table != null ? render.projectTable(pop.table) : null;
+      const lx = proj ? (proj.x - L.ox) / L.sc : pf.x + pf.w / 2;
+      const ly = (proj ? (proj.y - L.oy) / L.sc : pf.y + pf.h * 0.35) - frac * 38;
+      const popW = 120;
+      const px = Math.max(pf.x + 8, Math.min(pf.x + pf.w - popW - 8, lx - popW / 2));
+      const py = Math.max(pf.y + 8, Math.min(pf.y + pf.h - trayH - 36, ly - 18));
+      const cls = pop.kind === "loss" ? "chip-low" : "chip-ok";
+      ui.place(`pop-${pop.id}`, { anchor: "top-start", x: px, y: py }, () => {
+        ui.column(`pop-c-${pop.id}`, () => {
+          ui.style(__l10nStyle(cls)).label(pop.text);
+          if (pop.sub) ui.style(__l10nStyle("mini")).label(pop.sub);
+        }, { style: "stat-chip", align: "center", spacing: 0 });
+      }, { width: popW, align: "center" });
+    }
   }
 
-  // --- banner, caption line
-  if (app.banner) {
-    ui.place("banner", { anchor: "top-start", x: pf.x, y: pf.y + pf.h * 0.12 }, () => {
-      ui.style(__l10nStyle("banner")).label(app.banner!.text);
+  // --- banner (persistent during countdown so low-FPS devices never show a silent freeze), caption line
+  const banText = !app.screen ? (app.banner?.text ?? countdownLabel(g)) : null;
+  if (banText) {
+    ui.place("banner", { anchor: "top-start", x: pf.x, y: pf.y + stripH + pf.h * 0.08 }, () => {
+      ui.style(__l10nStyle("banner")).label(banText);
     }, { width: pf.w, align: "center" });
   }
   if (app.caption) {
@@ -326,12 +444,22 @@ function hud(L: Layout, st: State): void {
     }, { width: w, align: "center" });
   }
 
-  // --- compact: the rails as drawers from the header buttons
+  // --- compact: the rails as drawers from the header buttons (with subtle scrim behind)
   if (compact && app.drawer && !app.screen) {
     const w = Math.min(300, L.lw * 0.84);
     const left = app.drawer === "left";
     const fromLeft = left !== leftHanded;
-    rail("drawer", fromLeft ? 0 : L.lw - w, topH, w, railH, "rail-drawer", () => (left ? objectiveRail(w - 25.6, st) : stationsRail(w - 25.6, st)));
+    ui.place("drawer-scrim", { anchor: "top-start", x: 0, y: topH }, () => {
+      if (ui.style({ width: L.lw, height: Math.max(1, railH - trayH), background: "rgba(10,8,6,0.58)", border: { width: 0, color: "transparent" }, radius: 0 }).id("btn-drawer-scrim").button("")) {
+        app.drawer = null;
+      }
+    });
+    rail("drawer", fromLeft ? 0 : L.lw - w, topH, w, Math.max(1, railH - trayH), "rail-drawer", () => {
+      button({ id: "btn-close-drawer", text: t("back"), style: ["btn", "btn-small"], act: () => { app.drawer = null; } });
+      if (left) objectiveRail(w - 25.6, st);
+      else if (app.drawer === "kitchen" && st.kitchen) kitchenStations(w - 25.6, st);
+      else stationsRail(w - 25.6, st, false);
+    });
   }
 
   // --- the room in what is left
@@ -364,13 +492,61 @@ function objectiveRail(w: number, st: State): void {
     ui.column("progress-fill", () => undefined, { style: "progress-fill", width: Math.max(frac > 0 ? 8 : 0, w * frac), height: 8 });
   }, { style: "progress-track", width: w, height: 8, align: "start" });
   ui.style(__l10nStyle("rail-h")).label(t("rail.hint"));
-  para(hintText(Rules.hint(st)), w, "hint-line", "hint-line");
+  const hNow = Rules.hint(st);
+  para(g.countdown && hNow.key === "hint.upgrade" ? t("banner.start") : hintText(hNow), w, "hint-line", "hint-line");
   if (g.lesson && g.lesson.steps[g.lesson.step]) {
     ui.column("lesson-step", () => {
       para(t("lesson.prefix", { title: t("l." + g.lesson!.id, null, g.lesson!.title) }), w - 24, "lesson-strong", "lesson-title");
       para(lessonStepText(), w - 24, "lesson-text", "lesson-text");
     }, { style: "lesson-step", width: w, spacing: 2 });
+  } else if (cfg.goal > 0 || cfg.ranked) {
+    // Unified live score & target card (actual earned points, zero competing Total lines)
+    const basePts = st.score.servePoints;
+    const tipPts = st.score.tips;
+    const lostPts = -10 * st.score.lost;
+    const liveTotal = basePts + tipPts + lostPts;
+    const rivals = cfg.ranked ? Content.rivalScores(cfg).sort((a, b) => b.score - a.score) : [];
+    const topRival = rivals[0];
+    const scoreRows: [string, string][] = [
+      [t("r.served"), `+${basePts}`],
+      [t("r.tips"), `+${tipPts}`],
+      ...(st.score.lost > 0 ? [[t("r.lost"), String(lostPts)] as [string, string]] : []),
+      [t("r.total"), String(liveTotal)],
+    ];
+    ui.style(__l10nStyle("rail-h")).label(t("r.total"));
+    ui.column("live-score-card", () => {
+      ui.grid("live-score-grid", () => {
+        for (const [k, v] of scoreRows) {
+          ui.style(__l10nStyle("mini")).label(k);
+          ui.style(__l10nStyle(k === t("r.total") ? "chip-value" : "mini")).label(v);
+        }
+      }, { columns: [{ fr: 1 }, "auto"], gap: 4, width: w - 24 });
+      if (topRival) para(`#1 ${topRival.name} · ${topRival.score}`, w - 24, "mini", "obj-rival");
+      else if (cfg.par && cfg.par.score > 0) para(t("r.par", { stars: "★★★", n: cfg.par.score }), w - 24, "mini", "obj-par");
+    }, { style: "objective", width: w, spacing: 4 });
   }
+}
+
+function orderLabel(guest: Guest): string {
+  const delivered = [...(guest.delivered ?? [])];
+  return (guest.order ?? []).map((dish) => {
+    const at = delivered.indexOf(dish);
+    if (at >= 0) delivered.splice(at, 1);
+    return (at >= 0 ? "✓ " : "") + dishName(dish);
+  }).join(" + ");
+}
+
+function serviceOrders(state: State, width: number): void {
+  const standing = state.guests.filter((guest) => guest.status === "seated" && guest.order && guest.tableId != null)
+    .sort((a, b) => a.patience - b.patience);
+  if (!standing.length) return;
+  const shown = standing.slice(0, 2).map((guest) => {
+    const n = guest.tableId! + 1;
+    const order = orderLabel(guest);
+    return t("service.order", { n, order }, `Table ${n}: ${order}`);
+  });
+  if (standing.length > shown.length) shown.push(`+${standing.length - shown.length}`);
+  ui.style(__l10nStyle("mini")).paragraph(shown.join(" · "), width);
 }
 
 function guestStatus(state: State, table: Table): { label: string; cls: string } {
@@ -379,57 +555,134 @@ function guestStatus(state: State, table: Table): { label: string; cls: string }
   for (const g of state.guests) {
     if (g.tableId !== table.id) continue;
     if (g.status === "eating") return { label: t("st.eating"), cls: "eating" };
-    if (g.status === "seated") return { label: t("st.waiting", { s: Math.ceil(g.patience / 10) }), cls: g.patience / g.maxPatience < 0.3 ? "urgent" : "waiting" };
+    if (g.status === "seated") {
+      const time = t("st.waiting", { s: Math.ceil(g.patience / 10) });
+      return { label: g.order ? `${orderLabel(g)} · ${time}` : time,
+        cls: g.patience / g.maxPatience < 0.3 ? "urgent" : "waiting" };
+    }
     return { label: t("st.seating"), cls: "free" };
   }
   return { label: t("st.free"), cls: "free" };
 }
 
-function stationsRail(w: number, st: State): void {
+function stationsRail(w: number, st: State, wide = false): void {
   const p = st.waiters[0]!;
   ui.style(__l10nStyle("rail-h")).label(t("rail.stations"));
   para(t("m.tray", { c: p.carrying, cap: p.capacity, s: st.stock }), w, "mirror-tray", "mirror-tray");
-  const queue = st.guests.filter((g) => g.status === "queue").length;
+  if (p.tray?.length) {
+    flow("tray-dishes", [...new Set(p.tray)].map((dish) => {
+      const name = dishName(dish);
+      const n = p.tray!.filter((item) => item === dish).length;
+      return { id: `tray-${dish}`, text: n > 1 ? `${name} ×${n}` : name,
+        style: ["btn", "btn-small", ...(app.trayDish === dish ? ["btn-primary"] : [])],
+        act: () => { app.trayDish = app.trayDish === dish ? null : dish; } };
+    }), w);
+  }
+  const queue = st.guests.filter((g) => g.status === "queue" && g.tableId == null).length;
   para(t(queue === 1 ? "m.door1" : "m.doorN", { n: queue }), w, "mini", "mirror-door");
+  const anyWaiting = st.tables.some((tb) => tb.open && st.guests.some((gu) => gu.tableId === tb.id && gu.status === "seated"));
   ui.column("stations", () => {
     for (const table of st.tables) {
       if (!table.open) continue;
       const s = guestStatus(st, table);
       const serve = s.cls === "waiting" || s.cls === "urgent";
-      const label = t("m.table", { n: table.id + 1, status: s.label });
+      const baseLabel = t("m.table", { n: table.id + 1, status: s.label });
+      const label = wide ? (serve ? `[${table.id + 1}] ${s.label}` : `[${table.id + 1}] ${baseLabel}`) : baseLabel;
       const bw = serve ? buttonWidth(t("m.serve"), ["btn", "btn-small"]) : 0;
+      const serveCls = s.cls === "urgent" || (serve && st.stock + p.carrying > 0) ? ["btn", "btn-small", "btn-primary"] : ["btn", "btn-small"];
       ui.row(`station-${table.id}`, () => {
         para(label, w - 22 - bw - 8, s.cls === "urgent" ? "station-label-urgent" : "station-label", `station-${table.id}-l`);
-        if (serve && ui.style(__l10nStyle("btn"), __l10nStyle("btn-small")).id(`serve-${table.id}`).button(t("m.serve"), { tooltip: t("m.serveAria", { n: table.id + 1 }) })) serveTable(table.id);
+        if (serve && ui.style(...__l10nStyle(serveCls)).id(`serve-${table.id}`).button(t("m.serve"), { tooltip: t("m.serveAria", { n: table.id + 1 }) })) serveTable(table.id);
       }, { style: "station-" + s.cls, width: w, justify: "space-between", align: "center", spacing: 8 });
+    }
+    if (st.kitchen) {
+      kitchenStations(w, st);
+      return;
     }
     const canPick = st.stock > 0 && p.carrying < p.capacity;
     const pw = buttonWidth(t("m.pickup"), ["btn", "btn-small"]);
-    ui.row("station-kitchen", () => {
-      para(t("m.kitchen", { n: st.stock }), w - 22 - pw - 8, "station-label", "station-kitchen-l");
-      if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-small")).id("mirror-pickup").button(t("m.pickup"), { disabled: !canPick })) dispatch({ type: "pickup" });
-    }, { style: "station", width: w, justify: "space-between", align: "center", spacing: 8 });
+    const maxProg = Math.max(0, ...st.stoves.map((s) => s.progress));
+    const pickCls = canPick && !anyWaiting ? ["btn", "btn-small", "btn-primary"] : ["btn", "btn-small"];
+    ui.column("station-kitchen-wrap", () => {
+      ui.row("station-kitchen", () => {
+        para(t("m.kitchen", { n: st.stock }), w - 22 - pw - 8, "station-label", "station-kitchen-l");
+        if (ui.style(...__l10nStyle(pickCls)).id("mirror-pickup").button(t("m.pickup"), { disabled: !canPick })) dispatch({ type: "pickup" });
+      }, { width: w - 16, justify: "space-between", align: "center", spacing: 8 });
+      if (maxProg > 0) {
+        const frac = Math.min(1, maxProg / 40);
+        const bw = Math.max(40, w - 20);
+        ui.stack("kitchen-cook-bar", () => {
+          ui.column("kitchen-cook-fill", () => undefined, { style: "progress-fill", width: Math.max(6, bw * frac), height: 5 });
+        }, { style: "progress-track", width: bw, height: 5, align: "start" });
+      }
+    }, { style: "station", width: w, spacing: 5 });
   }, { spacing: 5.6, width: w });
-  ui.style(__l10nStyle("rail-h")).label(t("rail.upgrades"));
   const items = (["capacity", "helper", "stove", "expand"] as Item[]).filter((i) => st.cfg.mechanics[i]);
-  const cellW = (w - 6.4) / 2;
-  ui.grid("upgrades", () => {
-    for (const item of items) {
-      const info = Rules.buyInfo(st, item);
-      const label = buyLabel(item);
-      const cost = info.ok ? info.cost + "c" : info.reason === "cap-reached" ? t("buy.max") : info.cost != null ? info.cost + "c" : "—";
-      const clicked = ui.style(__l10nStyle("btn"), __l10nStyle("btn-upgrade"), __l10nStyle({ width: cellW })).id(`buy-${item}`).button(`${label} ${cost}`, {
-        disabled: !info.ok,
-        content: () => {
-          ui.column(`buy-${item}-face`, () => {
-            if (textWidth(label, "text") <= cellW - 12) ui.label(label, { size: 13.6 }); else ui.paragraph(label, cellW - 12, { size: 13.6 });
-            ui.style(__l10nStyle("cost")).label(cost);
-          }, { align: "center", spacing: 0 });
-        },
-      });
-      if (clicked) dispatch({ type: "buy", item });
-    }
-  }, { columns: 2, gap: 6.4, width: w });
+  if (items.length) {
+    ui.style(__l10nStyle("rail-h")).label(t("rail.upgrades"));
+    const cellW = (w - 6.4) / 2;
+    const locked = !!game?.countdown;
+    const effectTag: Record<Item, string> = { capacity: "+1", helper: "AI", stove: "+1", expand: `+${st.cfg.expandSize}` };
+    const buyAction: Record<Item, string> = { capacity: "buy_tray", helper: "buy_helper", stove: "buy_stove", expand: "buy_expand" };
+    ui.grid("upgrades", () => {
+      for (const item of items) {
+        const info = Rules.buyInfo(st, item);
+        const label = buyLabel(item);
+        const cost = info.ok ? info.cost + "c" : info.reason === "cap-reached" ? t("buy.max") : info.cost != null ? info.cost + "c" : "—";
+        const keyHint = wide ? ` [${keyName(buyAction[item])}]` : "";
+        const sub = `${effectTag[item]} · ${cost}${keyHint}`;
+        const affordable = info.ok && !locked;
+        const cardStyle: ui.Style = affordable ? { width: cellW, border: { width: 2, color: "$accent" } } : { width: cellW };
+        const clicked = ui.style(__l10nStyle("btn"), __l10nStyle("btn-upgrade"), __l10nStyle(cardStyle)).id(`buy-${item}`).button(`${label} ${cost}`, {
+          disabled: !affordable,
+          content: () => {
+            ui.column(`buy-${item}-face`, () => {
+              if (textWidth(label, "text") <= cellW - 12) ui.label(label, { size: 13.2 }); else ui.paragraph(label, cellW - 12, { size: 13.2 });
+              ui.style(__l10nStyle("cost")).label(sub);
+            }, { align: "center", spacing: 1 });
+          },
+        });
+        if (clicked) dispatch({ type: "buy", item });
+      }
+    }, { columns: 2, gap: 6.4, width: w });
+  }
+}
+
+function kitchenStations(w: number, st: State): void {
+  const kitchen = st.kitchen!;
+  const items = [...(st.cfg.kitchen?.menu ?? [])] as Dish[];
+  if (st.cfg.kitchen?.extras) items.push("side");
+  const actions = Rules.legalActions(st).filter((act) => act.type !== "serve" && act.type !== "buy");
+  const stock = items.map((dish) => `${dishName(dish)} ${kitchen.stock[dish] ?? 0}`).join(" · ");
+  const stored = items.filter((dish) => kitchen.prepared[dish] > 0).map((dish) => `${dishName(dish)} ${kitchen.prepared[dish]}`).join(" · ");
+  ui.style(__l10nStyle("rail-h")).label(t("service.kitchen", null, "Kitchen"));
+  para(stock, w, "mini", "kitchen-stock");
+  if (st.cfg.kitchen?.prep) {
+    const { cold, hot } = kitchen.ingredients;
+    para(t("service.ingredients", { cold, hot }, `Cold pan ${cold} · Hot pan ${hot}`), w, "mini", "kitchen-pans");
+    if (stored) para(t("service.prepared", { items: stored }, `Prepped: ${stored}`), w, "mini", "kitchen-prepared");
+  }
+  if (st.stoves.some((stove) => stove.dish)) {
+    para(t("hint.cooking"), w, "mini", "kitchen-cooking");
+  }
+  const equipment = st.equipment;
+  if (equipment?.closing) para(t("service.closing", null, "Closing checks"), w, "mini", "kitchen-closing");
+  if (equipment?.passDirt) para(t("service.dirty", null, "Pass needs wiping"), w, "mini", "kitchen-dirty");
+  if (equipment?.belt) {
+    const name = dishName(equipment.belt.dish);
+    const n = equipment.belt.table + 1;
+    para(t("service.onBelt", { dish: name, n }, `${name} on the belt for table ${n}`), w, "mini", "kitchen-belt");
+  }
+  const task = st.waiters[0]?.task;
+  for (let i = 0; i < actions.length; i++) {
+    const act = actions[i]!;
+    if (act.type === "pickup" && !act.dish) continue;
+    const label = kitchenActionLabel(act);
+    const { type, dish, table, stove, appliance } = act;
+    const pending = type === "prep" && task?.kind === "prep" && task.dish === dish;
+    button({ id: `kitchen-${type}-${dish ?? appliance ?? stove ?? "pass"}-${table ?? i}`, text: pending ? `${label}…` : label, style: ["btn", "btn-small"],
+      act: () => dispatch({ type, dish, table, stove, appliance }) }, w);
+  }
 }
 
 // ------------------------------------------------------------------ screens
@@ -450,8 +703,10 @@ function titleScreen(L: Layout): void {
     }, { align: "center", spacing: 8, width: w });
     button({ id: "btn-play", text: t("title.play"), style: ["btn", "btn-primary", "btn-big"], act: () => showScreen("modes") });
     flow("title-menu", [
+      { id: "btn-learn", text: t("mode.learn"), act: () => showScreen("learn") },
       { id: "btn-daily", text: t("menu.daily"), act: () => showScreen("daily") },
       { id: "btn-journey", text: t("menu.journey"), act: () => showScreen("journey") },
+      { id: "btn-campaign", text: t("service.title", null, "Service run"), act: openCampaign },
       { id: "btn-profile", text: t("menu.profile"), act: () => showScreen("profile") },
       { id: "btn-leaderboard", text: t("menu.leaderboard"), act: () => showScreen("leaderboard") },
       { id: "btn-settings", text: t("menu.settings"), act: () => showScreen("settings") },
@@ -493,18 +748,97 @@ function modesScreen(L: Layout): void {
     for (const [id, ranked] of [["learn", false], ["journey", false], ["daily", true], ["practice", false], ["challenge", true]] as [ScreenName, boolean][]) {
       card(`mode-${id}`, t("mode." + id), t("mode." + id + ".d"), t("mode." + id + ".dur") + "   " + tx(ranked ? "mode.ranked" : "mode.casual"), w, () => showScreen(id));
     }
+    card("mode-campaign", t("service.title", null, "Service run"), t("service.desc", null, "Plan the menu and work through three dining rooms."), t("mode.journey.dur") + "   " + tx("mode.casual"), w, openCampaign);
     backBtn("btn-modes-back", t("back"), back);
   });
 }
 const toModes = (): void => showScreen("modes");
 
+function campaignScreen(L: Layout): void {
+  const run = campaignRun();
+  const plan = app.servicePlan;
+  if (!run || !plan) return;
+  const room = Content.campaignRoom(run);
+  screen("campaign", L, (w) => {
+    heading(t("service.title", null, "Service run"));
+    if (!room) {
+      para(t("service.complete", null, "All rooms served."), w);
+      button({ id: "btn-run-again", text: t("service.newRun", null, "New run"), act: restartCampaign }, w);
+      backBtn("btn-run-back", t("back"), back);
+      return;
+    }
+    const roomName = t(`service.room.${room.id}`, null, room.name);
+    const day = run.day + 1;
+    const total = Content.DINING_ROOMS.reduce((days, entry) => days + entry.days, 0);
+    para(t("service.stage", { room: roomName, day, total }, `${roomName} · Service ${day} of ${total}`), w, "tagline");
+    const cfg = Content.campaignCfg(run, plan);
+    if (cfg) {
+      const goal = cfg.goal, seats = plan.seats.length, price = cfg.price;
+      para(t("service.target", { goal, seats, price }, `${goal} coins to win · ${seats} tables · ${price} coins per order`), w, "mini");
+    }
+    heading(t("service.recipes", null, "Recipe book"), "rail-h");
+    flow("plan-dishes", run.unlocked.map((dish) => {
+      const chosen = plan.menu.includes(dish);
+      const lockedMin = chosen && plan.menu.length === 2;
+      return { id: `plan-dish-${dish}`, text: dishName(dish), style: ["btn", "btn-small", ...(chosen ? ["btn-primary"] : [])],
+        act: () => { if (!lockedMin) changeServicePlan({ menu: chosen ? plan.menu.filter((item) => item !== dish) : [...plan.menu, dish] }); } };
+    }), w);
+    heading(t("service.seating", null, "Open tables"), "rail-h");
+    flow("plan-tables", room.seatNames.map((_, seat) => {
+      const chosen = plan.seats.includes(seat);
+      const n = seat + 1;
+      return { id: `plan-seat-${seat}`, text: t("service.table", { n }, `Table ${n}`),
+        style: ["btn", "btn-small", ...(chosen ? ["btn-primary"] : [])],
+        disabled: chosen && plan.seats.length === 1,
+        act: () => changeServicePlan({ seats: chosen ? plan.seats.filter((item) => item !== seat) : [...plan.seats, seat] }) };
+    }), w);
+    const select = (kind: "style" | "pace" | "tradeoff", title: string, options: ServiceOption[]): void => {
+      const active = Math.max(0, options.findIndex((choice) => choice.id === plan[kind]));
+      const names = options.map((option) => t(`service.${kind}.${option.id}`, null, option.name));
+      ui.style(__l10nStyle("mini")).label(title);
+      const next = ui.style(__l10nStyle({ maxWidth: w })).id(`plan-${kind}`).select(title, active, names);
+      if (next !== active && options[next]) changeServicePlan({ [kind]: options[next].id });
+      const option = options[active];
+      if (option) {
+        const desc = planDetails[kind][option.id];
+        if (desc) para(t(`service.${kind}.${option.id}.desc`, null, desc), w, "mini");
+      }
+    };
+    select("style", t("service.house", null, "House style"), Content.HOUSE_STYLES);
+    select("pace", t("service.pace", null, "Service pace"), Content.SERVICE_PACES);
+    select("tradeoff", t("service.tradeoff", null, "Shift tradeoff"), Content.SHIFT_TRADEOFFS);
+    const loading = !platform.progress.campaign && platform.importingSave();
+    flow("plan-commands", [
+      { id: "btn-start-service", text: t("service.start", null, "Start service"), style: ["btn", "btn-primary"], disabled: loading, act: startCampaignDay },
+      { id: "btn-campaign-back", text: t("back"), act: back },
+    ], w);
+    if (loading) para(t("acct.saving"), w, "mini");
+  });
+}
+
+const planDetails: Record<"style" | "pace" | "tradeoff", Record<string, string>> = {
+  style: {
+    art: "12 coins · Guests wait 5 seconds longer",
+    wallpaper: "8 coins · More patience and a chance of a second main",
+    host: "16 coins · Longer waits and more parties ordering a second main",
+  },
+  pace: {
+    fast: "More frequent guests and faster cooking · 6 coins per order",
+    careful: "Fewer guests and slower cooking · 11 coins per order",
+  },
+  tradeoff: {
+    hot: "Faster cooking · Smaller tips",
+    calm: "More patient guests · Slower cooking",
+  },
+};
+
 function learnScreen(L: Layout): void {
   screen("learn", L, (w) => {
     heading(t("learn.title"));
-    for (const l of Content.LESSONS) {
+    Content.LESSONS.forEach((l, idx) => {
       const done = platform.progress.tutorialDone[l.id];
-      card(`lesson-${l.id}`, (done ? "✓ " : "") + t("l." + l.id, null, l.title), t("lx." + l.id, null, l.text), "", w, () => startGame(l.cfg, "learn", l));
-    }
+      card(`lesson-${l.id}`, (done ? "✓ " : "") + t("l." + l.id, null, l.title), t("lx." + l.id, null, l.text), `${idx + 1} / ${Content.LESSONS.length}`, w, () => startGame(l.cfg, "learn", l));
+    });
     backBtn("btn-learn-back", t("back.modes"), toModes);
   });
 }
@@ -512,8 +846,15 @@ function learnScreen(L: Layout): void {
 function journeyScreen(L: Layout): void {
   const p = platform.progress;
   screen("journey", L, (w) => {
-    heading(t("journey.title"));
+    ui.row("journey-head", () => {
+      heading(t("journey.title"));
+      ui.spacer();
+      backBtn("btn-journey-back", t("back.modes"), toModes);
+    }, { width: w, align: "center", spacing: 8 });
+    const nextIdx = Content.JOURNEY.findIndex((cfg, i) => (p.journeyStars[cfg.id] ?? 0) === 0 && (i === 0 || (p.journeyStars[Content.JOURNEY[i - 1]!.id] ?? 0) > 0));
+    const nextCfg = Content.JOURNEY[nextIdx >= 0 ? nextIdx : 0]!;
     para(t("journey.done", { n: Object.keys(p.journeyStars).length }), w, "mini", "journey-done");
+    para(t("jcell.title", { name: cfgName(nextCfg), goal: nextCfg.goal }), w, "mini", "journey-next");
     const cols = Math.max(1, Math.floor((w + 8) / (76 + 8)));
     const cell = (w - 8 * (cols - 1)) / cols;
     ui.grid("level-grid", () => {
@@ -524,7 +865,6 @@ function journeyScreen(L: Layout): void {
         const name = t(unlocked ? "jcell.aria" : "jcell.locked", { n: i + 1, name: cfgName(cfg), stars });
         const clicked = ui.style(__l10nStyle("level-cell"), __l10nStyle(mastery ? "level-mastery" : null), __l10nStyle({ width: cell, height: Math.min(cell, 96) })).id(`stage-${i + 1}`).button(name, {
           disabled: !unlocked,
-          tooltip: t("jcell.title", { name: cfgName(cfg), goal: cfg.goal }),
           content: () => {
             ui.column(`stage-${i + 1}-face`, () => {
               ui.style(__l10nStyle("level-num")).label(String(i + 1));
@@ -535,7 +875,6 @@ function journeyScreen(L: Layout): void {
         if (clicked) startGame(cfg, "journey");
       });
     }, { columns: cols, gap: 8, width: w, align: "center" });
-    backBtn("btn-journey-back", t("back.modes"), toModes);
   });
 }
 
@@ -585,11 +924,13 @@ function dailyScreen(L: Layout): void {
   screen("daily", L, (w) => {
     heading(t("daily.title"));
     para(t("daily.desc"), w, "card-desc", "daily-desc");
+    const rivals = Content.rivalScores(cfg).sort((a, b) => b.score - a.score);
+    const topRival = rivals[0];
     facts("daily-facts", [
       [t("daily.goal"), t("daily.goalV", { n: cfg.goal })], [t("daily.service"), t("daily.serviceV", { n: cfg.daySec })],
       [t("daily.tables"), t("daily.tablesV", { open: cfg.openTables, closed: cfg.closedTables })],
       [t("daily.guests"), t("daily.guestsV", { a: cfg.spawnSec[0], b: cfg.spawnSec[1] })],
-      [t("daily.ranked"), t("daily.rankedV")],
+      [t("daily.ranked"), topRival ? `${t("daily.rankedV")} · #1 ${topRival.name} (${topRival.score})` : t("daily.rankedV")],
     ], w);
     if (done != null) para(t("daily.done", { n: done }), w, "mini", "daily-done");
     button({ id: "btn-daily-start", text: t(done != null ? "daily.replay" : "daily.start"), style: ["btn", "btn-primary", "btn-big"], act: () => startGame(cfg, "daily") }, Math.min(w, buttonWidth(t(done != null ? "daily.replay" : "daily.start"), ["btn", "btn-primary", "btn-big"])));
@@ -727,14 +1068,15 @@ function pauseScreen(L: Layout): void {
   if (!g) { showScreen("title"); return; }
   screen("pause", L, (w) => {
     heading(t("pause.title"));
-    para(t("pause.desc", { name: cfgName(g.cfg) }), w, "mini", "pause-desc");
+    para(t("pause.desc", { name: cfgName(g.cfg) }), w, "mini", "pause-desc", true);
     flow("pause-row", [
       { id: "btn-resume", text: t("pause.resume"), style: ["btn", "btn-primary"], act: resumeGame },
+      { id: "btn-restart", text: t("r.retry"), act: restartCurrent },
       { id: "btn-pause-settings", text: t("pause.settings"), act: () => showScreen("settings") },
       { id: "btn-pause-help", text: t("pause.help"), act: () => showScreen("help") },
       { id: "btn-leave", text: t("pause.leave"), act: () => { showScreen(null); endGame(); } },
-    ], w);
-  });
+    ], w, "center");
+  }, cw(L, 580), 12, "center");
 }
 
 function resultsScreen(L: Layout): void {
@@ -743,49 +1085,74 @@ function resultsScreen(L: Layout): void {
   const { term, cfg, mode } = r;
   const win = term.win || mode === "learn";
   const s = term.score;
+  const twoCol = L.wide && cfg.ranked;
   screen("results", L, (w) => {
-    ui.style(__l10nStyle(win ? "outcome-win" : "outcome-lose")).heading(mode === "learn" ? t("r.lesson") : win ? (term.reason === "goal-reached" ? t("r.goal") : t("r.day")) : t("r.missed"));
-    art(win ? winArt : loseArt, "result-art", Math.min(w, L.lh < 560 ? 200 : 360), 640 / 400);
-    para(t("r.meta", { name: cfgName(cfg), seed: (cfg.seed >>> 0).toString(36), c: r.envelope.contentVersion, b: r.envelope.build }), w, "mini", "results-meta");
-    const rows: [string, string, number][] = [
-      [t("r.served"), s.served + " × " + cfg.price + "c", s.servePoints],
-      [t("r.tips"), "", s.tips],
-      [t("r.time"), "", s.timeBonus],
-      [t("r.lost"), s.lost + " × −10", -s.lost * 10],
-    ];
-    ui.grid("results-table", () => {
-      for (const [k, detail, v] of rows) {
-        ui.style(__l10nStyle("res-td")).label(k);
-        ui.style(__l10nStyle("res-mini")).label(detail);
-        ui.style(__l10nStyle("res-pts")).label((v >= 0 ? "+" : "") + v);
+    const drawSummary = (colW: number): void => {
+      ui.style(__l10nStyle(win ? "outcome-win" : "outcome-lose")).heading(mode === "learn" ? t("r.lesson") : win ? (term.reason === "goal-reached" ? t("r.goal") : t("r.day")) : t("r.missed"));
+      if (!win && cfg.goal > 0) {
+        para(`${t("chip.earned")} · ${r.earned} / ${cfg.goal}`, colW, "text", "results-goal");
       }
-      ui.style(__l10nStyle("res-total")).label(t("r.total"));
-      ui.style(__l10nStyle("res-total")).label("");
-      ui.style(__l10nStyle("res-total")).id("results-total").label(String(s.total));
-    }, { columns: [{ fr: 1 }, "auto", { width: "auto", align: "end" }], gap: 0, width: w, rowStyle: "res-row" });
-    if (mode === "journey") {
-      const stars = starsFor(cfg, term);
-      para(t("r.par", { stars: "★★★".slice(0, stars) + "☆☆☆".slice(0, 3 - stars), n: cfg.par?.score ?? 0 }), w, "text", "results-par");
+      art(win ? winArt : loseArt, "result-art", Math.min(colW, L.lh < 560 ? 200 : twoCol ? 280 : 420), 640 / 400);
+      para(t("r.meta", { name: cfgName(cfg), seed: (cfg.seed >>> 0).toString(36), c: r.envelope.contentVersion, b: r.envelope.build }), colW, "mini", "results-meta");
+      const rows: [string, string, number][] = [
+        [t("r.served"), cfg.kitchen ? String(s.served) : s.served + " × " + cfg.price + "c", s.servePoints],
+        [t("r.tips"), "", s.tips],
+        [t("r.time"), "", s.timeBonus],
+        [t("r.lost"), s.lost + " × −10", -s.lost * 10],
+      ];
+      ui.grid("results-table", () => {
+        for (const [k, detail, v] of rows) {
+          ui.style(__l10nStyle("res-td")).label(k);
+          ui.style(__l10nStyle("res-mini")).label(detail);
+          ui.style(__l10nStyle("res-pts")).label((v >= 0 ? "+" : "") + v);
+        }
+        ui.style(__l10nStyle("res-total")).label(t("r.total"));
+        ui.style(__l10nStyle("res-total")).label("");
+        ui.style(__l10nStyle("res-total")).id("results-total").label(String(s.total));
+      }, { columns: [{ fr: 1 }, "auto", { width: "auto", align: "end" }], gap: 0, width: colW, rowStyle: "res-row" });
+      if (mode === "journey") {
+        const stars = starsFor(cfg, term);
+        para(t("r.par", { stars: "★★★".slice(0, stars) + "☆☆☆".slice(0, 3 - stars), n: cfg.par?.score ?? 0 }), colW, "text", "results-par");
+      }
+      if (r.unlocked.length) {
+        para(tx("r.ach", { list: r.unlocked.map((k) => t("ach." + k, null, Store.ACHIEVEMENTS.find((a) => a.key === k)?.name ?? k)).join(", ") }), colW, "text", "results-ach");
+      }
+      if (mode !== "learn" && mode !== "campaign" && platform.signedIn()) {
+        const lb = r.lb;
+        para(r.posting || !lb ? t("starhermit.leaderboardPosting") : !lb.posted ? t("starhermit.leaderboardNotPosted") : lb.rank ? t("starhermit.leaderboardRank", { rank: lb.rank }) : t("starhermit.leaderboardPosted"), colW, "mini", "results-lb");
+      }
+      const next = nextStage();
+      const nextLes = nextLesson();
+      const hasNext = !!(next || nextLes);
+      const row: Btn[] = [];
+      if (next) row.push({ id: "btn-next", text: t("r.next"), style: ["btn", "btn-primary"], act: () => startGame(next, "journey") });
+      if (nextLes) row.push({ id: "btn-next", text: t("r.next"), style: ["btn", "btn-primary"], act: () => startGame(nextLes.cfg, "learn", nextLes) });
+      row.push({ id: "btn-again", text: mode === "campaign" ? t("service.plan", null, "Service plan") : t(win ? "r.again" : "r.retry"),
+        style: hasNext ? ["btn"] : ["btn", "btn-primary"], act: mode === "campaign" ? openCampaign : playAgain });
+      row.push({ id: "btn-home", text: t("r.home"), act: () => { app.results = null; showScreen("title"); } });
+      flow("results-row", row, colW);
+    };
+    if (twoCol) {
+      const gap = 24;
+      const leftW = Math.floor((w - gap) * 0.54);
+      const rightW = w - gap - leftW;
+      ui.row("results-cols", () => {
+        ui.column("results-left", () => drawSummary(leftW), { width: leftW, spacing: 10 });
+        ui.column("results-right", () => {
+          boardTable("results-board", r.local, Content.rivalScores(cfg), t("lb.compare"), rightW);
+        }, { width: rightW, spacing: 10 });
+      }, { width: w, spacing: gap, align: "start" });
+    } else {
+      drawSummary(w);
+      if (cfg.ranked) boardTable("results-board", r.local, Content.rivalScores(cfg), t("lb.compare"), w);
     }
-    if (r.unlocked.length) {
-      para(tx("r.ach", { list: r.unlocked.map((k) => t("ach." + k, null, Store.ACHIEVEMENTS.find((a) => a.key === k)?.name ?? k)).join(", ") }), w, "text", "results-ach");
-    }
-    if (mode !== "learn" && platform.signedIn()) {
-      const lb = r.lb;
-      para(r.posting || !lb ? t("starhermit.leaderboardPosting") : !lb.posted ? t("starhermit.leaderboardNotPosted") : lb.rank ? t("starhermit.leaderboardRank", { rank: lb.rank }) : t("starhermit.leaderboardPosted"), w, "mini", "results-lb");
-    }
-    if (cfg.ranked) boardTable("results-board", r.local, Content.rivalScores(cfg), t("lb.compare"), w);
-    const row: Btn[] = [{ id: "btn-again", text: t(win ? "r.again" : "r.retry"), style: ["btn", "btn-primary"], act: playAgain }];
-    const next = nextStage();
-    if (next) row.push({ id: "btn-next", text: t("r.next"), act: () => startGame(next, "journey") });
-    row.push({ id: "btn-home", text: t("r.home"), act: () => { app.results = null; showScreen("title"); } });
-    flow("results-row", row, w);
-  });
+  }, cw(L, twoCol ? 960 : 720));
 }
 
 export function drawScreens(): void {
   if (app.screen !== "help") { drawScreensImmediate(); return; }
+  const L = layoutNow();
   const actions = ["table1","table2","table3","table4","table5","table6","table7","table8","table9","pickup","hint","undo","speed","camera","pause","prev_action","next_action","commit"];
-  const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
+  const version = JSON.stringify([L.lw, L.lh, (app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

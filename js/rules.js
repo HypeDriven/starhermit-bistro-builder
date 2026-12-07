@@ -14,10 +14,11 @@
  */
 (function (root, factory) {
   var RNG = (typeof module === 'object' && module.exports) ? require('./rng.js') : root.BBRNG;
-  var api = factory(RNG);
+  var Equipment = (typeof module === 'object' && module.exports) ? require('./equipment.js') : root.BBEquipment;
+  var api = factory(RNG, Equipment);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.BBRules = api;
-})(typeof self !== 'undefined' ? self : this, function (RNG) {
+})(typeof self !== 'undefined' ? self : this, function (RNG, Equipment) {
   'use strict';
 
   var STATE_VERSION = 1;
@@ -30,6 +31,16 @@
   var HELPER_CAPACITY = 2;
   var LOST_PENALTY = 10;      // score points per guest lost
   var TIME_BONUS_DIV = 10;    // win bonus = ticks remaining / this
+  var RECIPES = Object.freeze({
+    soup: Object.freeze({ name: 'Soup', pan: 'cold', prep: 'chop', cookTicks: 24 }),
+    grill: Object.freeze({ name: 'Grill plate', pan: 'hot', prep: 'mix', cookTicks: 28 }),
+    bake: Object.freeze({ name: 'Baked dish', pan: 'hot', prep: 'mix', cookTicks: 34 }),
+    side: Object.freeze({ name: 'Side dish', pan: 'cold', prep: 'chop', cookTicks: 14 })
+  });
+  var MAIN_DISHES = ['soup', 'grill', 'bake'];
+  var PANS = ['cold', 'hot'];
+  var INGREDIENT_CAP = 6;
+  var PREP_CAP = 4;
 
   var TERMINAL = {
     GOAL: 'goal-reached',
@@ -49,7 +60,10 @@
     NOT_AVAILABLE: 'mechanic-not-available',
     CAP_REACHED: 'cap-reached',
     NO_FUNDS: 'insufficient-coins',
-    BAD_TILE: 'tile-not-walkable'
+    BAD_TILE: 'tile-not-walkable',
+    WRONG_DISH: 'wrong-dish',
+    NO_INGREDIENTS: 'no-ingredients',
+    PREP_FULL: 'prep-full'
   };
 
   var DIRS = [[0, -1], [-1, 0], [1, 0], [0, 1]]; // fixed order: up, left, right, down
@@ -108,6 +122,11 @@
       if (state.tables[i].x === x && state.tables[i].y === y) return true;
     for (i = 0; i < state.stoves.length; i++)
       if (state.stoves[i].x === x && state.stoves[i].y === y) return true;
+    if (state.kitchen && state.cfg.kitchen.prep &&
+        PANS.some(function (pan) {
+          var station = state.kitchen.prepStations[pan];
+          return station.x === x && station.y === y;
+        })) return true;
     return false;
   }
 
@@ -179,15 +198,117 @@
   }
 
   // Most urgent waiting table: lowest patience ratio, then lowest id.
-  function urgentTable(state) {
+  function urgentTable(state, eligible) {
     var best = null, bestKey = Infinity;
     for (var i = 0; i < state.guests.length; i++) {
       var g = state.guests[i];
-      if (g.status !== 'seated') continue;
+      if (g.status !== 'seated' || eligible && !eligible(g)) continue;
       var key = (g.patience / g.maxPatience) * 1000 + g.id * 0.001;
       if (key < bestKey) { bestKey = key; best = g; }
     }
     return best ? tableById(state, best.tableId) : null;
+  }
+
+  function kitchenCounts() { return { soup: 0, grill: 0, bake: 0, side: 0 }; }
+
+  // Every enabled dish has a reserved share of the pass, including remainders.
+  function rackLimit(state, dish) {
+    var dishes = state.kitchen.dishes;
+    return Math.floor(state.stockCap / dishes.length) +
+      (dishes.indexOf(dish) < state.stockCap % dishes.length ? 1 : 0);
+  }
+
+  function returnToPass(state, dish) {
+    if (state.stock >= state.stockCap || state.kitchen.stock[dish] >= rackLimit(state, dish)) return;
+    state.kitchen.stock[dish]++;
+    state.stock++;
+  }
+
+  function createKitchen(state) {
+    var cfg = state.cfg.kitchen;
+    var menu = Array.isArray(cfg.menu)
+      ? MAIN_DISHES.filter(function (dish) { return cfg.menu.includes(dish); }) : [];
+    if (!menu.length) throw new Error('kitchen menu must have at least one main dish');
+    var dishes = cfg.extras ? menu.concat('side') : menu.slice();
+    var layout = state.cfg.roomLayout;
+    state.kitchen = {
+      menu: menu, dishes: dishes, stock: kitchenCounts(), prepared: kitchenCounts(),
+      ingredients: { cold: 4, hot: 4 },
+      prepStations: layout && layout.prepStations || { cold: { x: 0, y: 0 }, hot: { x: 0, y: 1 } }
+    };
+    state.stockCap = Math.max(state.stockCap, dishes.length);
+    state.waiters[0].tray = [];
+  }
+
+  function setOrder(state, guest, scripted, stream) {
+    var kitchen = state.kitchen;
+    if (!kitchen) return guest;
+    var main = kitchen.menu[(guest.id - 1) % kitchen.menu.length];
+    guest.order = [main];
+    if (state.cfg.kitchen.extras) guest.order.push('side');
+    if (Array.isArray(scripted) && scripted.length && scripted.every(function (dish) { return kitchen.dishes.includes(dish); })) {
+      guest.order = scripted.slice();
+    } else if (state.cfg.kitchen.largerPartyPercent) {
+      var rng = stream || rngFrom(state);
+      if (rng.range(1, 100) <= state.cfg.kitchen.largerPartyPercent) guest.order.push(main);
+      if (!stream) state.rngState = rng.state;
+    }
+    guest.delivered = [];
+    return guest;
+  }
+
+  function pendingDishes(guest) {
+    var pending = guest.order.slice();
+    guest.delivered.forEach(function (dish) {
+      var at = pending.indexOf(dish);
+      if (at >= 0) pending.splice(at, 1);
+    });
+    return pending;
+  }
+
+  function servePlan(state, waiter, guest, dish) {
+    var pending = pendingDishes(guest);
+    if (dish != null && !pending.includes(dish)) return null;
+    var choices = dish == null ? pending : [dish];
+    var ready = choices.find(function (part) { return waiter.tray.includes(part); });
+    if (ready) return { kind: 'serve', table: guest.tableId, guest: guest.id, dish: ready, stage: 'deliver' };
+    var stocked = choices.find(function (part) { return state.kitchen.stock[part] > 0; });
+    return stocked ? { kind: 'serve', table: guest.tableId, guest: guest.id, dish: stocked, stage: 'pickup' } : null;
+  }
+
+  function pickupDish(state, waiter, dish, exchange) {
+    if (state.kitchen.stock[dish] <= 0) return false;
+    var spare = null;
+    if (waiter.tray.length >= waiter.capacity) {
+      if (!exchange) return false;
+      if (waiter.tray.includes(dish)) return false;
+      spare = waiter.tray.pop();
+    }
+    waiter.tray.push(dish);
+    waiter.carrying = waiter.tray.length;
+    state.kitchen.stock[dish]--;
+    state.stock--;
+    if (spare) returnToPass(state, spare);
+    state.events.push({ t: 'pickup', waiter: waiter.id, n: 1, dish: dish });
+    return true;
+  }
+
+  function prepReason(state, dish) {
+    var kitchen = state.kitchen;
+    if (!kitchen || !state.cfg.kitchen.prep || !kitchen.dishes.includes(dish)) return INVALID.NOT_AVAILABLE;
+    if (kitchen.prepared[dish] >= PREP_CAP) return INVALID.PREP_FULL;
+    return kitchen.ingredients[RECIPES[dish].pan] ? null : INVALID.NO_INGREDIENTS;
+  }
+
+  function prepareDish(state, dish, waiter) {
+    if (prepReason(state, dish)) return false;
+    var kitchen = state.kitchen;
+    var pan = RECIPES[dish].pan;
+    var count = Math.min(2, PREP_CAP - kitchen.prepared[dish], kitchen.ingredients[pan]);
+    kitchen.ingredients[pan] -= count;
+    kitchen.prepared[dish] += count;
+    state.events.push({ t: 'kitchen-prep', dish: dish, waiter: waiter, n: count });
+    return true;
   }
 
   // ---------- game creation ----------
@@ -205,19 +326,20 @@
     var w = cfg.grid.w, h = cfg.grid.h;
 
     // Tables: authored spots from a deterministic two-row floor plan.
-    var spots = tableSpots(w, h);
+    var spots = cfg.roomLayout ? cfg.roomLayout.tables : tableSpots(w, h);
     var need = cfg.openTables + cfg.closedTables;
     if (need > spots.length) throw new Error('layout cannot fit ' + need + ' tables');
     var tables = [];
     for (var i = 0; i < need; i++) {
       tables.push({
         id: i, x: spots[i][0], y: spots[i][1],
-        open: i < cfg.openTables, guestId: null, reservedBy: null
+        open: cfg.roomLayout && cfg.roomLayout.openSeats ? cfg.roomLayout.openSeats.includes(i) : i < cfg.openTables,
+        guestId: null, reservedBy: null
       });
     }
 
     // Stoves along the kitchen wall (top row), deterministic slots.
-    var stoveSlots = stoveSpots(w);
+    var stoveSlots = cfg.roomLayout ? cfg.roomLayout.stoves : stoveSpots(w);
     if (cfg.maxStoves > stoveSlots.length) throw new Error('layout cannot fit stoves');
     var stoves = [];
     for (var s = 0; s < cfg.stoves; s++) {
@@ -256,6 +378,8 @@
     };
 
     // Optional scripted setup (used by Learn lessons and challenges).
+    if (cfg.kitchen) createKitchen(state);
+    if (cfg.equipment) Equipment.setup(state);
     if (cfg.setup) applySetup(state, cfg.setup);
     return state;
   }
@@ -278,8 +402,22 @@
 
   function applySetup(state, setup) {
     var p = state.waiters[0];
-    if (setup.carrying) p.carrying = Math.min(setup.carrying, p.capacity);
-    if (setup.stock) state.stock = setup.stock;
+    if (state.kitchen) {
+      var kitchen = state.kitchen;
+      var startingTray = setup.tray || new Array(Math.max(0, Math.min(setup.carrying || 0, p.capacity))).fill(kitchen.menu[0]);
+      p.tray = startingTray.filter(function (dish) { return kitchen.dishes.includes(dish); }).slice(0, p.capacity);
+      p.carrying = p.tray.length;
+      var supply = typeof setup.stock === 'number' ? { [kitchen.menu[0]]: setup.stock } : setup.stock || {};
+      kitchen.dishes.forEach(function (dish) {
+        var count = Math.max(0, Math.min(rackLimit(state, dish), Math.floor(supply[dish]) || 0));
+        kitchen.stock[dish] = count;
+        state.stock += count;
+        kitchen.prepared[dish] = Math.max(0, Math.min(PREP_CAP, Math.floor((setup.prepared || {})[dish]) || 0));
+      });
+    } else {
+      if (setup.carrying) p.carrying = Math.min(setup.carrying, p.capacity);
+      if (setup.stock) state.stock = setup.stock;
+    }
     if (setup.coins != null) state.coins = setup.coins;
     (setup.seated || []).forEach(function (entry) {
       var t = tableById(state, entry.table);
@@ -290,14 +428,14 @@
         maxPatience: state.patience.hi, eatTicks: 0, seatTicks: 0
       };
       t.guestId = g.id;
-      state.guests.push(g);
+      state.guests.push(setOrder(state, g, entry.order));
     });
     (setup.queue || []).forEach(function (entry) {
-      state.guests.push({
+      state.guests.push(setOrder(state, {
         id: state.nextGuestId++, status: 'queue', tableId: null,
         patience: entry.patience != null ? entry.patience : state.patience.hi,
         maxPatience: state.patience.hi, eatTicks: 0, seatTicks: 0
-      });
+      }, entry.order));
     });
   }
 
@@ -339,7 +477,7 @@
       var closed = 0;
       for (var i = 0; i < state.tables.length; i++) if (!state.tables[i].open) closed++;
       level = state.expansions;
-      cap = Math.min(cfg.costs.expand.length, Math.ceil(closed / cfg.expandSize));
+      cap = Math.min(cfg.costs.expand.length, (cfg.roomLayout ? level : 0) + Math.ceil(closed / cfg.expandSize));
       cost = cfg.costs.expand[Math.min(level, cfg.costs.expand.length - 1)];
     } else {
       return { ok: false, reason: INVALID.BAD_CMD };
@@ -353,21 +491,33 @@
   function legalActions(state) {
     if (state.terminal) return [];
     var out = [];
-    var i, t;
+    var i, t, p = state.waiters[0], kitchen = state.kitchen;
     for (i = 0; i < state.tables.length; i++) {
       t = state.tables[i];
-      if (waitingTable(state, t.id) && dishesAvailable(state) > 0) {
+      if (waitingTable(state, t.id)) {
         var g = guestById(state, t.guestId);
-        out.push({ type: 'serve', table: t.id, urgent: g.patience <= g.maxPatience * 0.3 });
+        var urgent = g.patience <= g.maxPatience * 0.3;
+        if (kitchen ? servePlan(state, p, g) : dishesAvailable(state) > 0)
+          out.push({ type: 'serve', table: t.id, urgent: urgent });
+        if (kitchen && state.equipment && Equipment.canSend(state)) {
+          var stocked = pendingDishes(g).find(function (dish) { return kitchen.stock[dish] > 0; });
+          if (stocked) out.push({ type: 'send', table: t.id, dish: stocked, urgent: urgent });
+        }
       }
     }
-    if (state.stock > 0 && state.waiters[0].carrying < state.waiters[0].capacity)
+    if (kitchen) {
+      kitchen.dishes.forEach(function (dish) {
+        if (kitchen.stock[dish] > 0 && p.carrying < p.capacity) out.push({ type: 'pickup', dish: dish });
+        if (!prepReason(state, dish)) out.push({ type: 'prep', dish: dish });
+      });
+    } else if (state.stock > 0 && p.carrying < p.capacity) {
       out.push({ type: 'pickup' });
+    }
     ['capacity', 'helper', 'stove', 'expand'].forEach(function (item) {
       var info = buyInfo(state, item);
       if (info.ok) out.push({ type: 'buy', item: item, cost: info.cost, level: info.level });
     });
-    return out;
+    return state.equipment ? out.concat(Equipment.legalActions(state)) : out;
   }
 
   // Contextual hint built purely from the legal-action query.
@@ -380,6 +530,31 @@
     for (i = 0; i < legal.length; i++)
       if (legal[i].type === 'serve')
         return { action: legal[i], key: 'hint.waiting', vars: { n: legal[i].table + 1 }, text: 'A guest is waiting at table ' + (legal[i].table + 1) + '.' };
+    if (state.equipment) {
+      var stalled = legal.find(function (action) {
+        return action.type === 'check' && state.equipment.stoves[action.stove].stalled;
+      });
+      if (stalled) return { action: stalled, key: 'hint.check', text: 'Check the stalled stove.' };
+      var wipe = state.equipment.closing && legal.find(function (action) { return action.type === 'clean'; });
+      if (wipe) return { action: wipe, key: 'hint.clean', text: 'Wipe the pass before closing.' };
+    }
+    if (state.kitchen && state.cfg.kitchen.prep) {
+      var steps = legal.filter(function (action) { return action.type === 'prep'; });
+      var urgentGuest = urgentTable(state);
+      var guest = urgentGuest && guestById(state, urgentGuest.guestId);
+      var needed = guest ? pendingDishes(guest) : [];
+      var action = steps.find(function (step) {
+        return needed.includes(step.dish) && !state.kitchen.prepared[step.dish] &&
+          !state.stoves.some(function (stove) { return stove.dish === step.dish; });
+      });
+      if (action || !guest && !dishesAvailable(state) && steps.length) {
+        action = action || steps[0];
+        return { action: action, key: 'hint.prep', vars: { dish: RECIPES[action.dish].name }, text: 'Prepare the next dish.' };
+      }
+      if (guest) return {
+        action: null, key: 'hint.cooking', text: 'The kitchen is still cooking — a dish will be ready soon.'
+      };
+    }
     for (i = 0; i < legal.length; i++)
       if (legal[i].type === 'pickup')
         return { action: legal[i], key: 'hint.pickup', text: 'Dishes are ready — pick them up from the kitchen.' };
@@ -402,6 +577,9 @@
     if (task.kind === 'serve' && task.stage === 'deliver') {
       var t = tableById(state, task.table);
       target = t ? pathToAdjacent(state, w2, t.x, t.y) : null;
+    } else if (task.kind === 'prep') {
+      var station = state.kitchen.prepStations[RECIPES[task.dish].pan];
+      target = pathToAdjacent(state, w2, station.x, station.y);
     } else if (task.kind === 'pickup' || (task.kind === 'serve' && task.stage === 'pickup')) {
       var st = nearestStove(state, w2);
       target = st ? pathToAdjacent(state, w2, st.x, st.y) : null;
@@ -429,6 +607,17 @@
       if (!t) return { ok: false, reason: INVALID.BAD_TABLE };
       if (!t.open) return { ok: false, reason: INVALID.NOT_OPEN };
       if (!waitingTable(state, t.id)) return { ok: false, reason: INVALID.NO_GUEST };
+      if (state.kitchen) {
+        var guest = guestById(state, t.guestId);
+        if (cmd.dish != null && !pendingDishes(guest).includes(cmd.dish)) return { ok: false, reason: INVALID.WRONG_DISH };
+        if (p.task && p.task.kind === 'serve' && p.task.guest === guest.id && (cmd.dish == null || p.task.dish === cmd.dish))
+          return { ok: true };
+        var plan = servePlan(state, p, guest, cmd.dish);
+        if (!plan) return { ok: false, reason: INVALID.NO_DISHES };
+        assignTask(state, p, plan);
+        state.events.push({ t: 'cmd', kind: 'serve', table: t.id, dish: plan.dish });
+        return { ok: true };
+      }
       if (dishesAvailable(state) <= 0) return { ok: false, reason: INVALID.NO_DISHES };
       if (p.task && p.task.kind === 'serve' && p.task.table === t.id)
         return { ok: true }; // idempotent re-issue: keep walk/interact progress
@@ -438,12 +627,55 @@
     }
 
     if (cmd.type === 'pickup') {
+      if (state.kitchen) {
+        var stock = state.kitchen.stock;
+        var dish = cmd.dish == null ? state.kitchen.dishes.find(function (part) { return stock[part] > 0; }) : cmd.dish;
+        if (!state.kitchen.dishes.includes(dish)) return { ok: false, reason: cmd.dish == null ? INVALID.NO_DISHES : INVALID.WRONG_DISH };
+        if (!stock[dish]) return { ok: false, reason: INVALID.NO_DISHES };
+        if (p.carrying >= p.capacity) return { ok: false, reason: INVALID.CAP_REACHED };
+        if (p.task && p.task.kind === 'pickup' && p.task.dish === dish) return { ok: true };
+        assignTask(state, p, { kind: 'pickup', dish: dish });
+        state.events.push({ t: 'cmd', kind: 'pickup', dish: dish });
+        return { ok: true };
+      }
       if (state.stock <= 0) return { ok: false, reason: INVALID.NO_DISHES };
       if (p.carrying >= p.capacity) return { ok: false, reason: INVALID.CAP_REACHED };
       if (p.task && p.task.kind === 'pickup') return { ok: true }; // idempotent
       assignTask(state, p, { kind: 'pickup' });
       state.events.push({ t: 'cmd', kind: 'pickup' });
       return { ok: true };
+    }
+
+    if (cmd.type === 'prep') {
+      if (p.task && p.task.kind === 'prep' && p.task.dish === cmd.dish) return { ok: true };
+      var reason = prepReason(state, cmd.dish);
+      if (reason) return { ok: false, reason: reason };
+      assignTask(state, p, { kind: 'prep', dish: cmd.dish });
+      state.events.push({ t: 'cmd', kind: 'prep', dish: cmd.dish });
+      return { ok: true };
+    }
+
+    if (cmd.type === 'send') {
+      if (!state.kitchen || !state.equipment) return { ok: false, reason: INVALID.NOT_AVAILABLE };
+      if (!Number.isInteger(cmd.table)) return { ok: false, reason: INVALID.BAD_SHAPE };
+      var target = waitingTable(state, cmd.table);
+      if (!target) return { ok: false, reason: INVALID.NO_GUEST };
+      var customer = guestById(state, target.guestId);
+      var order = pendingDishes(customer);
+      if (cmd.dish != null && !order.includes(cmd.dish)) return { ok: false, reason: INVALID.WRONG_DISH };
+      var plate = cmd.dish || order.find(function (dish) { return state.kitchen.stock[dish] > 0; });
+      if (!plate || !state.kitchen.stock[plate]) return { ok: false, reason: INVALID.NO_DISHES };
+      var sent = Equipment.send(state, { table: target.id, dish: plate, guestId: customer.id });
+      if (sent.ok) {
+        state.kitchen.stock[plate]--;
+        state.stock--;
+      }
+      return sent;
+    }
+
+    if (state.equipment) {
+      var action = Equipment.applyCommand(state, cmd);
+      if (action) return action;
     }
 
     if (cmd.type === 'goto') {
@@ -465,14 +697,16 @@
       } else if (cmd.item === 'helper') {
         var n = state.waiters.length;
         var hx = Math.min(1 + n, state.cfg.grid.w - 1), hy = state.cfg.grid.h - 1;
-        state.waiters.push({
+        var helper = {
           id: n, kind: 'helper', x: hx, y: hy, homeX: hx, homeY: hy,
           path: [], cool: 0, interact: 0, task: null,
           carrying: 0, capacity: HELPER_CAPACITY
-        });
+        };
+        if (state.kitchen) helper.tray = [];
+        state.waiters.push(helper);
         state.score.helpers++;
       } else if (cmd.item === 'stove') {
-        var slots = stoveSpots(state.cfg.grid.w);
+        var slots = state.cfg.roomLayout ? state.cfg.roomLayout.stoves : stoveSpots(state.cfg.grid.w);
         var slot = slots[state.stoves.length];
         state.stoves.push({ id: state.stoves.length, x: slot[0], y: slot[1], progress: 0 });
         state.stockCap += 3;
@@ -511,6 +745,89 @@
 
   // ---------- per-tick simulation ----------
 
+  function kitchenProduction(state) {
+    var kitchen = state.kitchen;
+    var config = state.cfg.kitchen;
+    if (config.prep && state.tick % 24 === 0) {
+      PANS.forEach(function (pan) { kitchen.ingredients[pan] = Math.min(INGREDIENT_CAP, kitchen.ingredients[pan] + 1); });
+    }
+    var demand = kitchenCounts();
+    state.guests.forEach(function (guest) {
+      if (guest.status === 'seated' || guest.status === 'queue')
+        pendingDishes(guest).forEach(function (dish) { demand[dish]++; });
+    });
+    var available = Object.assign({}, kitchen.stock);
+    state.waiters.forEach(function (waiter) {
+      waiter.tray.forEach(function (dish) { demand[dish]--; });
+    });
+    state.stoves.forEach(function (stove) {
+      if (stove.dish) available[stove.dish]++;
+    });
+    var ranked = kitchen.dishes.slice().sort(function (a, b) {
+      return (demand[b] - available[b]) - (demand[a] - available[a]);
+    });
+    if (state.equipment && config.prep && Equipment.assistPrep(state)) {
+      var needed = ranked.find(function (dish) {
+        return demand[dish] > available[dish] + kitchen.prepared[dish] && !prepReason(state, dish);
+      });
+      if (needed) prepareDish(state, needed, null);
+    }
+
+    state.stoves.forEach(function (stove) {
+      if (!stove.dish) {
+        // Reserve a share of the pass for every plate so unused dishes cannot
+        // fill the entire rack and prevent a new order from being cooked.
+        var dish = ranked.find(function (part) {
+          return available[part] < rackLimit(state, part) && (!config.prep || kitchen.prepared[part] > 0);
+        });
+        if (!dish) return;
+        if (config.prep) kitchen.prepared[dish]--;
+        available[dish]++;
+        stove.dish = dish;
+      }
+      var recipe = RECIPES[stove.dish];
+      var cookTicks = Math.max(1, Math.round(recipe.cookTicks * (config.cookPercent || 100) / 100));
+      if (state.equipment) cookTicks = Equipment.stoveCookTicks(state, stove, cookTicks);
+      if (!Number.isFinite(cookTicks) || state.stock >= state.stockCap) return;
+      stove.progress++;
+      if (stove.progress < cookTicks) return;
+      kitchen.stock[stove.dish]++;
+      state.stock++;
+      state.events.push({ t: 'dish-ready', stock: state.stock, dish: stove.dish });
+      stove.dish = null;
+      stove.progress = 0;
+      if (state.equipment) Equipment.recordCook(state, stove);
+    });
+  }
+
+  function deliverMeal(state, table, dish, guestId, waiter) {
+    var t = waitingTable(state, table);
+    var guest = t && guestById(state, t.guestId);
+    if (!guest || guest.id !== guestId || !pendingDishes(guest).includes(dish)) return false;
+    guest.delivered.push(dish);
+    var remaining = guest.order.length - guest.delivered.length;
+    if (remaining) {
+      state.events.push({ t: 'course', waiter: waiter, table: table, dish: dish, id: guest.id, remaining: remaining });
+    } else {
+      creditServe(state, guest, table, waiter);
+    }
+    return true;
+  }
+
+  function creditServe(state, guest, table, waiter) {
+    guest.status = 'eating';
+    guest.eatTicks = EAT_TICKS;
+    var tip = Math.round(state.cfg.tipMax * Math.max(0, guest.patience) / guest.maxPatience);
+    var pay = state.cfg.price + tip;
+    state.coins += pay;
+    state.earned += pay;
+    state.score.served++;
+    state.score.servePoints += state.cfg.price;
+    state.score.tips += tip;
+    recomputeTotal(state);
+    state.events.push({ t: 'serve', waiter: waiter, table: table, id: guest.id, pay: pay, tip: tip });
+  }
+
   function step(state) {
     if (state.terminal) return state;
     var rng = rngFrom(state);
@@ -519,7 +836,11 @@
     var i, g, t;
 
     // 1. Stoves cook into shared stock.
-    for (i = 0; i < state.stoves.length; i++) {
+    if (state.equipment) Equipment.step(state, function (table, dish, guest) {
+      if (!deliverMeal(state, table, dish, guest, 0)) returnToPass(state, dish);
+    });
+    if (state.kitchen) kitchenProduction(state);
+    else for (i = 0; i < state.stoves.length; i++) {
       var st = state.stoves[i];
       if (state.stock >= state.stockCap) { st.progress = 0; continue; }
       st.progress++;
@@ -539,10 +860,10 @@
         if (state.guests[i].status === 'queue') queued++;
       if (queued < cfg.maxQueue) {
         var pat = rng.range(state.patience.lo, state.patience.hi);
-        state.guests.push({
+        state.guests.push(setOrder(state, {
           id: state.nextGuestId++, status: 'queue', tableId: null,
           patience: pat, maxPatience: pat, eatTicks: 0, seatTicks: 0
-        });
+        }, null, rng));
         state.events.push({ t: 'spawn', id: state.nextGuestId - 1 });
       }
     }
@@ -603,6 +924,12 @@
     for (i = 1; i < state.waiters.length; i++) {
       var hp = state.waiters[i];
       if (hp.task || hp.path.length || hp.interact > 0) continue;
+      if (state.kitchen) {
+        var choice = urgentTable(state, function (guest) { return servePlan(state, hp, guest) !== null; });
+        if (choice) assignTask(state, hp, servePlan(state, hp, guestById(state, choice.guestId)));
+        else if (hp.x !== hp.homeX || hp.y !== hp.homeY) assignTask(state, hp, { kind: 'home' });
+        continue;
+      }
       var target = urgentTable(state);
       if (hp.carrying > 0 && target) {
         assignTask(state, hp, { kind: 'serve', table: target.id, stage: 'deliver' });
@@ -623,7 +950,7 @@
         w2.cool = MOVE_TICKS - 1;
         if (w2.path.length > 0) continue;
       }
-      if (w2.task && (w2.task.kind === 'serve' || w2.task.kind === 'pickup')) {
+      if (w2.task && (w2.task.kind === 'serve' || w2.task.kind === 'pickup' || w2.task.kind === 'prep')) {
         if (w2.path.length === 0) {
           w2.interact++;
           if (w2.interact >= INTERACT_TICKS) {
@@ -647,6 +974,38 @@
   function resolveTask(state, w2) {
     var task = w2.task;
     if (!task) return;
+    if (state.kitchen) {
+      w2.task = null;
+      if (task.kind === 'prep') {
+        prepareDish(state, task.dish, w2.id);
+        return;
+      }
+      if (task.kind === 'pickup') {
+        pickupDish(state, w2, task.dish, false);
+        return;
+      }
+      if (task.kind === 'serve') {
+        var target = waitingTable(state, task.table);
+        if (target && target.guestId === task.guest) {
+          if (task.stage === 'pickup') {
+            if (pickupDish(state, w2, task.dish, true)) {
+              task.stage = 'deliver';
+              assignTask(state, w2, task);
+              return;
+            }
+          } else {
+            var at = w2.tray.indexOf(task.dish);
+            if (at >= 0 && deliverMeal(state, task.table, task.dish, task.guest, w2.id)) {
+              w2.tray.splice(at, 1);
+              w2.carrying = w2.tray.length;
+              return;
+            }
+          }
+        }
+        state.events.push({ t: 'fizzle', waiter: w2.id, kind: 'serve', table: task.table });
+      }
+      return;
+    }
     if (task.kind === 'pickup' || (task.kind === 'serve' && task.stage === 'pickup')) {
       var take = Math.min(w2.capacity - w2.carrying, state.stock);
       if (take > 0) {
@@ -668,17 +1027,7 @@
       if (t2 && w2.carrying > 0) {
         var g = guestById(state, t2.guestId);
         w2.carrying--;
-        g.status = 'eating';
-        g.eatTicks = EAT_TICKS;
-        var tip = Math.round(state.cfg.tipMax * Math.max(0, g.patience) / g.maxPatience);
-        var pay = state.cfg.price + tip;
-        state.coins += pay;
-        state.earned += pay;
-        state.score.served++;
-        state.score.servePoints += state.cfg.price;
-        state.score.tips += tip;
-        recomputeTotal(state);
-        state.events.push({ t: 'serve', waiter: w2.id, table: t2.id, id: g.id, pay: pay, tip: tip });
+        creditServe(state, g, t2.id, w2.id);
       } else {
         state.events.push({ t: 'fizzle', waiter: w2.id, kind: 'serve', table: task.table });
       }
@@ -700,6 +1049,7 @@
     TICK_MS: TICK_MS,
     TERMINAL: TERMINAL,
     INVALID: INVALID,
+    RECIPES: RECIPES,
     createGame: createGame,
     legalActions: legalActions,
     applyCommand: applyCommand,

@@ -9,9 +9,9 @@
 | | |
 |---|---|
 | Genre | Real-time restaurant management / time-management puzzle |
-| Players | 1; asynchronous score comparison on ranked content |
+| Players | One waiter with optional autonomous helpers. Ranked services use asynchronous score comparison. |
 | Session | 90 s (Solo Sprint) to 5 min (Marathon); a Journey stage is 2–4 min; a Learn lesson under 1 min |
-| Platforms | StarHermit engine 1.55.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
+| Platforms | StarHermit engine 1.58.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
 | Rendering | `starhermit:scene` (the three.js model) diorama with fully procedural geometry, plus a `starhermit:ui` "station mirror" that is a complete playable text twin of the board |
 | Simulation | Fixed 100 ms tick (every 6 of the runtime's 60 Hz fixed steps), seeded, deterministic, replay envelope recorded per run |
 
@@ -19,7 +19,7 @@
 
 | Path | Role |
 |---|---|
-| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, the 18 `control.*` actions with their `engine.gamepad.*` defaults and groups, `server=score-script.js`, `cover=cover.jpg` |
+| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, the 22 `control.*` actions with their `engine.gamepad.*` defaults and groups, `server=score-script.js`, `cover=cover.jpg` |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: session (fixed-step ticks, command dispatch + replay envelope, rewind, lessons, urgency cues, terminal → progression, achievements, local score comparison), screen state machine, input routing (actions, gamepad action picker, board taps), lifecycle |
 | `native/screens.ts` | `starhermit:ui`: header chips, objective and station rails / drawers, action tray, banner, toast, caption line, every screen |
@@ -45,7 +45,7 @@
 
 ## 2. Vision and design pillars
 
-1. **One tray, many tables.** The whole game is the tension between a single carrier and several patience rings draining at different rates. Rules in: every upgrade changes *how many trips you need* (tray size, helpers, stoves, tables). Rules out: dish variety, recipes, menus, cooking minigames — one dish type keeps the decision about routing, not matching.
+1. **One tray, many tables.** Patience rings turn kitchen work and delivery into a routing problem. Classic services share one plate type. Service Run adds visible orders, recipe-specific stock, and ingredients prepared at the cold and hot pans.
 2. **The room is the interface.** Legal targets are literally the tables that glow; tapping a table *is* the serve command; tapping the stove *is* pickup. Rules in: highlights derived from `legalActions`, a 1–9 key per table, a text mirror of every station. Rules out: menus between the player and the floor, drag-and-drop, hidden cooldowns.
 3. **Spend to breathe.** Coins earned still count toward the goal after they are spent, so buying is never a trade against winning — only against time. Rules in: expansion, hiring, stoves and tray in every non-lesson mode. Rules out: consumables, permanent meta-upgrades, purchases that carry between rounds.
 4. **Same seed, same day.** Every guest arrival and patience value comes from one seeded stream stored in the state; a replay of the same command log reproduces every hash. Rules in: seeded dailies, replay-validated ranked scores, 2× fast-forward that provably lands on the same end state. Rules out: rubber-banding, hidden luck, client-trusted scores.
@@ -60,6 +60,18 @@
 **Session shape.** Pick a mode (one tap from title for Daily and Journey, two for anything else) → 3-2-1 countdown with a hand bell → 2–4 minutes of service in which the first 30 s are calm, upgrades come online around 40–60 coins, and the last 30 s are a red-clock rush → results table → **Play again** / **Next stage** / **Home**.
 
 **Emotional beat.** The core beat is *the save*: a ring at 25 % and red, your tray has one plate left, and the walk resolves with two ticks to spare. Everything around it (bell on dish-ready, wood-block warning knock, door slam on a loss) exists to make that moment legible and earned.
+
+### Service Run
+
+Plan a menu of two or three mains and choose the tables to open before starting each service. The kitchen begins with soup and a grill plate. The baked dish joins the recipe book when the Banquet Hall opens. Orders show each course and mark it off as it arrives. A guest counts as served and pays once the entire order is delivered.
+
+Chop at the cold pan or mix at the hot pan before the burners cook a recipe. The kitchen keeps ingredients, prepared portions, and finished stock separately. Open Kitchen for direct prep and stock controls, or use the pans and tables on the board. Kitchen and Stations show the same recipe names and table numbers.
+
+Three successful services in each room advance the run through Counter Kitchen, Banquet Hall, and Garden Terrace. Station positions and dining layouts change between rooms. Recipes stay unlocked, and the next service keeps the menu and compatible plan choices. A missed goal offers the same service again. The account save preserves the run, its completed services, and the committed plan for the current day.
+
+Wall art, wallpaper, and a door host change the starting budget and guest behavior. Choose fast service for more arrivals, faster cooking, and a lower price, or careful service for fewer arrivals, longer cooking, and higher prices. A pre-shift bargain exchanges smaller tips for faster cooking, or slower cooking for more patient guests.
+
+The terrace shuttle carries an order from the pass to the selected table. Linked prep machinery automates ingredient work, a turbo oven shortens cooking, and a conveyor can deliver to an occupied table. The pass gets dirty as plates come through and slows cooking and the shuttle until wiped. Burner checks prevent stalls. Closing alerts keep these jobs visible as the clock runs out.
 
 ## 4. Core loop and rules contract (`js/rules.js`)
 
@@ -121,6 +133,7 @@ All randomness is `RNG.derive(seed, STREAM_RULES)`; the stream state is stored i
 |---|---|---|---|---|---|
 | Learn | Play → Learn | 5 lessons (`LESSONS`): serve, pickup, patience, tray, hire+expand | no | no | Scripted `setup` states, spawn disabled (999 s), goal 0. Completion writes `tutorialDone[id]`. |
 | Journey | Title → Journey | 40 stages `j01`–`j40`; every fifth is "Mastery" | no | yes | Stage N+1 unlocks when stage N has ≥1 star. Best stars and score stored per stage. |
+| Service Run | Title → Service run | Nine planned services in three dining rooms | no | yes | Win the shift to advance. Menus and recipe unlocks carry through the run. |
 | Daily | Title → Daily challenge | `dailyCfg(UTC date of the device)` | yes | no | Seed `hashString('bistro-daily-YYYY-MM-DD')`; 4–5 open tables + 2 closed, guests every 4–5 to 6–8 s, patience 18–22 (+8) s, 150 s, goal derived from expected guests. Replayable all day; best score kept; streak tracked. |
 | Practice | Play → Practice | calm / normal / rush (`PRACTICE`) | no | yes | Endless 180 s day (goal 0 → `day-complete`), random seed per start, 11×7 room. |
 | Challenge | Play → Challenge | Solo Sprint, One Tray, Tiny Room, Rush Hour, Frugal, Marathon | yes | no | Constrained rulesets; seeds are `hashString('bistro-challenge-<id>')`. |
@@ -146,6 +159,7 @@ Actions are declared in `starhermit.txt`; players rebind keys and pads in the ru
 | `pause` | `P`, `Escape` | Start, East (B) | pause; on an in-round overlay (pause, settings, help) close it and resume; on a menu screen, back to the title |
 | `prev_action` / `next_action` | `[` / `]` | D-pad left / right | cycle the legal actions with a toast ("Serve table 2", "Buy Bigger tray (30c)") |
 | `commit` | `Space` | South (A) | do the chosen action |
+| `buy_tray` / `buy_helper` / `buy_stove` / `buy_expand` | `Q` / `W` / `E` / `R` | — | buy Bigger tray, Hire helper, Extra stove, or Expand floor |
 
 Pointer and touch: tapping a table serves it, a stove picks up, a floor tile walks there (`goto`); a drag over 10 px or a hold over 600 ms commits nothing. Every HUD, rail and screen control is a `starhermit:ui` widget reachable by Tab/arrows + Enter and by gamepad navigation; after a tray click focus returns to the room so action keys play.
 
@@ -194,7 +208,7 @@ Screens are full-window `starhermit:ui` sheets (max 720 px) that scroll when tal
 | Sunset | #ff8a6b | 54343a / 613e44 | 33222a | 8a5a48 | 6e463c | b3503e | 96898a | ffb08a |
 | Frost | #7ec8e8 | 36444f / 40505c | 232e36 | 5c7484 | 4a5e6c | 3e6e8a | 9aa5ad | bfe4f5 |
 
-**Shape language.** Everything is a rounded primitive: capsule bodies with sphere heads, cylinder tables with a cloth disc, box stoves with a burner ring, a pan and translucent steam puffs, an instanced 0.98-tile checkerboard floor, 0.9-unit walls, a wooden counter along the kitchen row, six seeded wooden props outside the left wall (decor stream, cosmetic). Walled-off tables render at 35 % opacity behind a rotated grey barrier that is removed the tick the wall opens.
+**Shape language.** Everything is a rounded primitive: capsule bodies with sphere heads, cylinder tables with a cloth disc, flanking wooden dining chairs, a glowing candle and a front table-number plaque (`1`–`9`), box stoves with a burner ring, top-facing cooking progress bar, pan and rising steam puffs, visible cooked plates stacked along the kitchen counter pass beside a brass urn and cutting board, an instanced 0.98-tile checkerboard floor on a tabletop plinth, 0.9-unit back/side walls with a low cutaway front rim and a cut-out wooden doorway filled with warm golden light, festoon string bulbs, and a warm evening lamplight surround. Walled-off tables sit hidden under solid wooden expansion crates until opened; served tables show a dinner plate, a shrinking eating progress ring, a golden serve celebration ring burst, and world-projected floating coin/tip popups. Guests walk smoothly along the dining aisle from the doorway to their table.
 
 **Graphics.** Materials are PBR (`MeshStandardMaterial`; clearcoat `MeshPhysicalMaterial` on table tops, tray plates, the polished counter slab and, with surface detail, the floor tiles). Effects per graphics level, the level's own (`levelSettings()`): key-light shadows at the level's map size; image-based lighting from three.js's `RoomEnvironment` (`new RoomEnvironment(renderer)`) prefiltered with `PMREMGenerator.fromScene`, given to each standard material as its own envMap at its `envMapIntensity` (0.1–0.5) as r160 scaled scene.environment; `renderer.ao` contact darkening at the level's resolution and samples; `renderer.bloom` at the level's resolution, limited to emissive sources (threshold 0.92: candle flames, festoon bulbs, lit burners, the door glow); `renderer.grade` (display space: gentle S-curve, +10 % saturation, warm highlights / cool shadows, vignette 0.24); the level's anti-aliasing. **Surface detail** adds procedural `starhermit:canvas` textures (speckled, bevel-edged floor tiles; wood grain; mottled plaster; the street pool of light), a dark wood cap rail on every wall, a stone counter slab, a candle per table, a festoon of warm bulbs on a cord of thin cylinders between two posts, and the street outside. **Steam** high gives each cooking stove rising, swelling, fading puffs (low: one bobbing puff). **Ambient animation** flickers candles, bulbs and burners and bobs the guests; reduced motion stops it, the steam, the marker pulse, interpolation and camera impulses, and shortens the countdown beat to 200 ms.
 
@@ -294,6 +308,8 @@ Nine locales ship for all player-facing text: **en-US, en-GB, es-419, es-ES, de-
 
 `npm run test:browser` (`tools/browser-play.mjs`) serves the packaged folder on loopback and plays it in headless Chrome at 1366×768 (keys into lesson 1, the table key, the results card), 390×844 touch (into lesson 1, a board tap, K, Escape) and 844×390 touch (menus by taps, a board tap), failing on console errors or warnings or the runtime's error screen.
 
+The native Acer portrait replays use a 600×1000 logical viewport and finger input throughout. They complete the first Learn lesson and the first Service Run shift, including seating changes, prep for both orders, serving and opening the second shift's plan.
+
 **QA bar:** every feature is reachable by visible controls at desktop and phone sizes; no console errors or warnings; no text or control clipped (chips wrap, sheets scroll, the tray fits).
 
 ## 15. Asset inventory
@@ -339,9 +355,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Directional key-light shadows use 1.58.0 PCSS contact-hardening penumbras (`shadow.penumbra`) on shadow-enabled graphics levels, with automatic ray-traced shadows on supported Vulkan devices and mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -354,3 +370,5 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
 On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+
+Options › Graphics provides the engine's Auto and Custom modes. Bistro Builder continues to read the active level for its room detail and particle budget. The engine applies Custom's render scale and effect settings and holds Auto to the device's capacity, including slower tablet GPUs.

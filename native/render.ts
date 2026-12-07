@@ -35,7 +35,7 @@ import {
 } from "starhermit:scene";
 import type { Material, Object3D, Texture } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { RNG, type Cfg, type State, type Theme } from "./classic.ts";
+import { RNG, type Cfg, type Dish, type State, type Theme } from "./classic.ts";
 import type { Budget, Look } from "./quality.ts";
 
 const TILE = 1.0;
@@ -141,12 +141,42 @@ function plasterTexture(): Texture {
     }
   });
 }
-/** Street outside: a dim pool of lamplight that fades into the backdrop colour. */
+/** Street outside: a warm evening lamplight pool that frames the diorama cleanly on every tier. */
 function streetTexture(): Texture {
   return canvasTex("street", 256, (g, n) => {
-    const grd = g.createRadialGradient(n / 2, n / 2, n * 0.05, n / 2, n / 2, n / 2);
-    grd.addColorStop(0, "#3b2e24"); grd.addColorStop(0.35, "#241b15"); grd.addColorStop(0.75, "#110d0a"); grd.addColorStop(1, "#0a0806");
+    const grd = g.createRadialGradient(n / 2, n / 2, n * 0.08, n / 2, n / 2, n * 0.5);
+    grd.addColorStop(0, "#5c402c");
+    grd.addColorStop(0.42, "#352419");
+    grd.addColorStop(0.76, "#1d140f");
+    grd.addColorStop(1, "#14100d");
     g.fillStyle = grd; g.fillRect(0, 0, n, n);
+  });
+}
+/** Table number plaque: crisp warm numeral on dark circular disc. */
+function tableNumberTexture(num: number): Texture {
+  return canvasTex(`tnum-${num}`, 64, (g, n) => {
+    g.clearRect(0, 0, n, n);
+    g.fillStyle = "rgba(22,16,12,0.92)";
+    g.beginPath(); g.arc(n / 2, n / 2, n * 0.46, 0, PI * 2); g.fill();
+    g.strokeStyle = "rgba(242,178,86,0.95)";
+    g.lineWidth = 5;
+    g.beginPath(); g.arc(n / 2, n / 2, n * 0.43, 0, PI * 2); g.stroke();
+    g.fillStyle = "#fff6ea";
+    g.font = "bold 42px sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(String(num), n / 2, n / 2 + 2);
+  });
+}
+/** Soft warm radial pool of doorway light spilling onto the bistro floor. */
+function doorGlowTexture(): Texture {
+  return canvasTex("doorglow", 128, (g, n) => {
+    const grd = g.createRadialGradient(n * 0.72, n * 0.5, n * 0.04, n * 0.65, n * 0.5, n * 0.52);
+    grd.addColorStop(0, "rgba(255,212,138,0.62)");
+    grd.addColorStop(0.5, "rgba(255,184,96,0.24)");
+    grd.addColorStop(1, "rgba(255,165,75,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, 0, n, n);
   });
 }
 
@@ -218,50 +248,105 @@ function buildWaiter(color: number, isPlayer: boolean): Group {
   g.traverse((o) => { if (o instanceof Mesh) o.castShadow = true; });
   return g;
 }
-function buildTable(theme: Theme, detailed: boolean): Group {
+function buildTable(theme: Theme, detailed: boolean, tableNum: number): Group {
   const g = new Group();
+  const body = new Group();
   const top = new Mesh(new CylinderGeometry(0.34, 0.36, 0.06, seg(24)), gloss(theme.table, detailed ? { map: woodTexture() } : {}));
   top.position.y = 0.42;
   const cloth = new Mesh(new CylinderGeometry(0.3, 0.3, 0.02, seg(24)), mat(theme.cloth, { roughness: 0.95 }));
   cloth.position.y = 0.46;
   const leg = new Mesh(new CylinderGeometry(0.05, 0.07, 0.42, seg(10)), mat(theme.wood, detailed ? { map: woodTexture() } : {}));
   leg.position.y = 0.21;
-  g.add(top, cloth, leg);
-  if (detailed) { // candle: wax stub + emissive flame (blooms; flickers when animated)
-    const wax = new Mesh(new CylinderGeometry(0.035, 0.035, 0.08, seg(10)), mat(0xf3ead8, { roughness: 0.6 }));
-    wax.position.y = 0.51;
-    const flame = new Mesh(new SphereGeometry(0.022, seg(8), seg(6)), finish(glow(0xffb45a, 3.2)));
-    flame.scale.set(1, 1.6, 1);
-    flame.position.y = 0.575;
-    g.add(wax, flame);
-    g.userData.flame = flame;
+  body.add(top, cloth, leg);
+  // Two miniature wooden dining chairs flanking the table (makes every tier read as a cozy bistro)
+  const chairMat = mat(theme.wood, detailed ? { map: woodTexture() } : {});
+  for (const side of [-1, 1]) {
+    const seat = new Mesh(new BoxGeometry(0.18, 0.04, 0.18), chairMat);
+    seat.position.set(side * 0.46, 0.22, 0);
+    const back = new Mesh(new BoxGeometry(0.04, 0.24, 0.18), chairMat);
+    back.position.set(side * 0.53, 0.34, 0);
+    body.add(seat, back);
   }
+  // Warm candle on every table (blooms on higher tiers, warm focal point on low/mobile too)
+  const wax = new Mesh(new CylinderGeometry(0.035, 0.035, 0.08, seg(10)), mat(0xf3ead8, { roughness: 0.6 }));
+  wax.position.y = 0.51;
+  const flame = new Mesh(new SphereGeometry(0.024, seg(8), seg(6)), finish(glow(0xffb45a, 3.2)));
+  flame.scale.set(1, 1.6, 1);
+  flame.position.y = 0.58;
+  body.add(wax, flame);
+  g.add(body);
+  g.userData.body = body;
+  g.userData.flame = flame;
+  // Served dinner plate (visible while a guest is eating)
+  const plate = new Group();
+  const dishBase = new Mesh(new CylinderGeometry(0.12, 0.1, 0.024, seg(16)), gloss(0xf7f1e3, { roughness: 0.25, clearcoat: 0.8 }));
+  const food = new Mesh(new SphereGeometry(0.065, seg(10), seg(8)), mat(0xd88b42, { roughness: 0.5 }));
+  food.scale.set(1, 0.55, 1); food.position.y = 0.02;
+  plate.add(dishBase, food);
+  plate.position.set(0.16, 0.485, 0.02);
+  plate.visible = false;
+  g.add(plate);
+  g.userData.plate = plate;
   g.traverse((o) => { if (o instanceof Mesh) o.castShadow = true; });
-  if (g.userData.flame) (g.userData.flame as Mesh).castShadow = false;
+  flame.castShadow = false;
   // patience ring (hidden until a guest waits)
-  const ring = new Mesh(new RingGeometry(0.38, 0.44, seg(36)),
+  const ring = new Mesh(new RingGeometry(0.39, 0.46, seg(36)),
     new MeshBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.95, side: DoubleSide }));
   ring.rotation.x = -PI / 2; ring.position.y = 0.03; ring.visible = false;
   ring.noAO = true;
   g.add(ring);
   g.userData.ring = ring;
+  // eating progress ring (soft sky-mint ring that shrinks as the guest finishes eating)
+  const eatRing = new Mesh(new RingGeometry(0.35, 0.4, seg(28)),
+    new MeshBasicMaterial({ color: 0x7fd0b8, transparent: true, opacity: 0.8, side: DoubleSide }));
+  eatRing.rotation.x = -PI / 2; eatRing.position.y = 0.028; eatRing.visible = false;
+  eatRing.noAO = true;
+  g.add(eatRing);
+  g.userData.eatRing = eatRing;
+  // golden serve-celebration burst ring
+  const burst = new Mesh(new RingGeometry(0.36, 0.48, seg(28)),
+    new MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, side: DoubleSide }));
+  burst.rotation.x = -PI / 2; burst.position.y = 0.045; burst.visible = false;
+  burst.noAO = true;
+  g.add(burst);
+  g.userData.burst = burst;
+  g.userData.burstT = 0;
+  // table number plaque on the front floor edge (matches keys 1-9 and Stations list)
+  const badge = new Mesh(new PlaneGeometry(0.42, 0.42),
+    new MeshBasicMaterial({ map: tableNumberTexture(tableNum), transparent: true, depthWrite: false }));
+  badge.rotation.x = -PI / 2;
+  badge.position.set(0, 0.036, 0.48);
+  badge.noAO = true;
+  g.add(badge);
+  g.userData.badge = badge;
   return g;
 }
-function buildStove(theme: Theme, particlesHigh: boolean): Group {
+function buildStove(theme: Theme, particlesHigh: boolean, serviceIndicator = false): Group {
   const g = new Group();
   const base = new Mesh(new BoxGeometry(0.8, 0.5, 0.7), mat(theme.metal, { metalness: 0.75, roughness: 0.32 }));
   base.position.y = 0.25;
-  const burner = new Mesh(new TorusGeometry(0.2, 0.025, seg(6), seg(24)), glow(0xff6a2a, 0.15));
+  const burner = new Mesh(new TorusGeometry(0.2, 0.028, seg(6), seg(24)), glow(0xff6a2a, 0.15));
   burner.rotation.x = PI / 2; burner.position.y = 0.505;
   const pan = new Mesh(new CylinderGeometry(0.22, 0.24, 0.1, seg(20)), mat(0x2c2c30, { metalness: 0.8, roughness: 0.3 }));
   pan.position.y = 0.56;
   base.castShadow = pan.castShadow = true;
   g.add(base, burner, pan);
+  // Unmistakable top-facing 3D cooking progress bar on the stove front deck
+  const progBg = new Mesh(new BoxGeometry(0.76, 0.036, 0.16), new MeshBasicMaterial({ color: 0x16110e }));
+  progBg.position.set(0, 0.525, 0.27);
+  progBg.noAO = true;
+  const progFill = new Mesh(new BoxGeometry(0.7, 0.044, 0.12), new MeshBasicMaterial({ color: 0xe8a54b }));
+  progFill.position.set(0, 0.535, 0.27);
+  progFill.visible = false;
+  progFill.noAO = true;
+  g.add(progBg, progFill);
+  g.userData.progBg = progBg;
+  g.userData.progFill = progFill;
   const puffs: Mesh[] = [];
   const n = particlesHigh ? BUD.steam : 1;
   for (let i = 0; i < n; i++) {
-    const steam = new Mesh(new SphereGeometry(0.08, seg(10), seg(8)),
-      new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false }));
+    const steam = new Mesh(new SphereGeometry(0.085, seg(10), seg(8)),
+      new MeshBasicMaterial({ color: 0xfff5e8, transparent: true, opacity: 0.38, depthWrite: false }));
     steam.position.y = 0.75;
     steam.userData.offset = i / n;
     steam.noAO = true;
@@ -270,7 +355,239 @@ function buildStove(theme: Theme, particlesHigh: boolean): Group {
   }
   g.userData.steam = puffs;
   g.userData.burner = burner;
+  if (serviceIndicator) {
+    const warning = new Mesh(new CylinderGeometry(0.12, 0.12, 0.045, 3), glow(0xffac5c, 2.0));
+    warning.rotation.x = PI / 2;
+    warning.position.set(0, 0.32, 0.375);
+    warning.visible = false;
+    g.add(warning);
+    g.userData.serviceIndicator = warning;
+  }
   return g;
+}
+
+type EquipmentAppliance = "prep" | "oven" | "conveyor";
+type EquipmentViewState = {
+  belt: { table: number; dish: string; elapsed: number; duration: number } | null;
+  linked: Record<EquipmentAppliance, boolean>;
+  passDirt: number;
+  stoves: ({ due: boolean; stalled: boolean } | null)[];
+};
+type ExtendedRoom = {
+  equipment?: { belt?: boolean; chain?: boolean; chores?: boolean };
+  roomLayout?: { id: string; entrance: [number, number] };
+  houseStyle?: string;
+};
+const storedEquipment = (state: State): EquipmentViewState | undefined => (state as State & { equipment?: EquipmentViewState }).equipment;
+const extendedRoom = (state: State): ExtendedRoom => state.cfg as Cfg & ExtendedRoom;
+type EquipmentViews = {
+  rail: Group;
+  appliances: Record<EquipmentAppliance, Group>;
+  plate: Group;
+  stain: Group;
+  spill: Group;
+};
+const menuColors: Record<string, number> = { soup: 0xda922c, grill: 0xa75143, bake: 0xeac26c, side: 0x7faa67 };
+const dishKeys: Dish[] = ["soup", "grill", "bake", "side"];
+const prepPans = ["cold", "hot"] as const;
+
+function buildOrderPlaque(table: Group): void {
+  const plaque = new Group();
+  plaque.position.set(0, 0.64, 0.25);
+  const base = new Mesh(new BoxGeometry(0.69, 0.044, 0.27), new MeshBasicMaterial({ color: 0x211c22 }));
+  const glyphs: Partial<Record<Dish, Object3D[]>> = {};
+  plaque.add(base);
+  for (const dish of dishKeys) {
+    const copies = dish === "side" ? [buildOrderGlyph(dish)] : [buildOrderGlyph(dish), buildOrderGlyph(dish)];
+    for (const shape of copies) {
+      shape.position.y = 0.05;
+      plaque.add(shape);
+    }
+    glyphs[dish] = copies;
+  }
+  plaque.userData.glyphs = glyphs;
+  plaque.visible = false;
+  table.add(plaque);
+  table.userData.orderPlaque = plaque;
+}
+
+function buildOrderGlyph(dish: Dish): Object3D {
+  // Round bowl, rectangular grill mark, pastry wedge and paired side
+  // portions remain distinguishable without their category colors.
+  const color = new MeshBasicMaterial({ color: menuColors[dish] ?? 0xffe6b7 });
+  if (dish === "soup") {
+    const bowl = new Mesh(new RingGeometry(0.046, 0.102, seg(14)), color);
+    bowl.rotation.x = -PI / 2;
+    return bowl;
+  }
+  if (dish === "grill") return new Mesh(new BoxGeometry(0.15, 0.04, 0.15), color);
+  if (dish === "bake") {
+    const wedge = new Mesh(new CylinderGeometry(0.11, 0.10, 0.044, 3), color);
+    wedge.rotation.y = PI / 2;
+    return wedge;
+  }
+  const pair = new Group();
+  for (const x of [-0.052, 0.052]) {
+    const dot = new Mesh(new CylinderGeometry(0.046, 0.045, 0.044, seg(10)), color);
+    dot.position.x = x;
+    pair.add(dot);
+  }
+  return pair;
+}
+
+function syncOrderPlaque(table: Group, order?: Dish[], delivered?: Dish[]): void {
+  const plaque = table.userData.orderPlaque as Group | undefined;
+  if (!plaque) return;
+  const servedCount = delivered?.length ?? 0;
+  if (plaque.userData.previousOrder === order && plaque.userData.servedCount === servedCount) return;
+  plaque.userData.previousOrder = order;
+  plaque.userData.servedCount = servedCount;
+  const pending = order?.slice() ?? [];
+  for (const served of delivered ?? []) {
+    const index = pending.indexOf(served);
+    if (index >= 0) pending.splice(index, 1);
+  }
+  plaque.visible = pending.length > 0;
+  if (!plaque.visible) return;
+  const glyphs = plaque.userData.glyphs as Record<Dish, Object3D[]>;
+  for (const dish of dishKeys) {
+    const positions = pending.flatMap((plate, index) => plate === dish ? [index] : []);
+    glyphs[dish].forEach((shape, i) => {
+      const index = positions[i];
+      shape.visible = index != null;
+      if (index != null) shape.position.x = (index - (pending.length - 1) / 2) * 0.205;
+    });
+  }
+}
+
+function counterProp(group: Group, size: [number, number, number], at: [number, number, number], color: number): Mesh {
+  const item = new Mesh(new BoxGeometry(...size), mat(color, { metalness: 0.35, roughness: 0.46 }));
+  item.position.set(...at);
+  group.add(item);
+  return item;
+}
+
+function addPrepStation(room: Group, pan: typeof prepPans[number], tile: { x: number; y: number }): void {
+  const station = new Group();
+  station.position.copy(gridToWorld(tile.x, tile.y));
+  counterProp(station, [0.68, 0.47, 0.58], [0, 0.235, 0], 0x6b5948);
+  counterProp(station, [0.73, 0.075, 0.64], [0, 0.51, 0], pan === "cold" ? 0xa9b8bd : 0x78544c);
+  if (pan === "cold") {
+    counterProp(station, [0.36, 0.035, 0.31], [0, 0.57, 0], 0xc9a374);
+    counterProp(station, [0.23, 0.045, 0.052], [0.05, 0.594, 0.02], 0xe1d8b9).rotation.y = 0.7;
+  } else {
+    const bowl = new Mesh(new CylinderGeometry(0.20, 0.13, 0.10, seg(15)), mat(0x9aa2a1, { metalness: 0.65, roughness: 0.31 }));
+    bowl.position.y = 0.59;
+    station.add(bowl);
+    counterProp(station, [0.26, 0.04, 0.04], [0.06, 0.65, 0], 0xd2aa7b).rotation.y = 0.52;
+  }
+  room.add(station);
+}
+
+function buildEquipment(state: State, room: Group): EquipmentViews {
+  const hub = gridToWorld((state.cfg.grid.w - 1) / 2, 0);
+  const rail = new Group();
+  rail.position.set(hub.x, 0.49, hub.z + 0.51);
+  counterProp(rail, [1.52, 0.06, 0.38], [0, 0, 0], 0x43444a);
+  for (let i = -3; i <= 3; i++) counterProp(rail, [0.07, 0.035, 0.35], [i * 0.2, 0.04, 0], 0xb2a18f);
+  room.add(rail);
+
+  const appliances: Record<EquipmentAppliance, Group> = { prep: new Group(), oven: new Group(), conveyor: new Group() };
+  appliances.prep.position.set(hub.x - 1.04, 0.49, hub.z + 0.55);
+  counterProp(appliances.prep, [0.44, 0.17, 0.32], [0, 0, 0], 0x678376);
+  counterProp(appliances.prep, [0.10, 0.25, 0.25], [-0.13, 0.14, 0], 0xb4b8ad);
+  appliances.oven.position.set(hub.x + 1.04, 0.53, hub.z + 0.54);
+  counterProp(appliances.oven, [0.46, 0.39, 0.33], [0, 0.12, 0], 0x694845);
+  counterProp(appliances.oven, [0.29, 0.15, 0.03], [0, 0.09, 0.17], 0xdb9370);
+  appliances.conveyor.position.set(hub.x, 0.51, hub.z + 0.74);
+  counterProp(appliances.conveyor, [0.43, 0.13, 0.054], [0, 0.02, 0], 0x9a7652);
+  for (const station of Object.values(appliances)) room.add(station);
+
+  const plate = new Group();
+  const rim = new Mesh(new CylinderGeometry(0.165, 0.15, 0.042, seg(16)), gloss(0xf0e6d2));
+  const meal = new Mesh(new CylinderGeometry(0.103, 0.113, 0.052, seg(12)), mat(menuColors.soup!));
+  meal.position.y = 0.045;
+  plate.add(rim, meal);
+  plate.userData.meal = meal;
+  room.add(plate);
+
+  const stain = new Group();
+  stain.position.set(hub.x + 0.67, 0.52, hub.z + 0.63);
+  const smudge = new Mesh(new CylinderGeometry(0.18, 0.17, 0.012, seg(9)), mat(0x80633f));
+  smudge.scale.z = 0.65;
+  stain.add(smudge);
+  room.add(stain);
+  const spill = new Group();
+  spill.position.set(hub.x + 0.78, 0.014, hub.z + 0.96);
+  for (const [x, z, radius] of [[0, 0, 0.23], [0.14, 0.08, 0.13], [-0.12, -0.07, 0.12]]) {
+    const splash = new Mesh(new CylinderGeometry(radius!, radius!, 0.014, seg(12)), gloss(0x6d928f, { roughness: 0.18 }));
+    splash.position.set(x!, 0, z!);
+    splash.scale.z = 0.69;
+    spill.add(splash);
+  }
+  room.add(spill);
+  return { rail, appliances, plate, stain, spill };
+}
+
+function syncEquipment(state: State, views: EquipmentViews, alpha: number): void {
+  const equipment = storedEquipment(state);
+  if (!equipment) return;
+  views.rail.visible = !!(extendedRoom(state).equipment?.belt || equipment.linked.conveyor);
+  const keys: EquipmentAppliance[] = ["prep", "oven", "conveyor"];
+  for (const key of keys) views.appliances[key].visible = equipment.linked[key];
+  views.stain.visible = equipment.passDirt >= 2;
+  views.spill.visible = equipment.passDirt >= 4;
+
+  const load = equipment.belt;
+  const table = load && state.tables.find((candidate) => candidate.id === load.table);
+  views.plate.visible = !!table;
+  if (!load || !table) return;
+  const from = gridToWorld((state.cfg.grid.w - 1) / 2, 0.52, _a);
+  const to = gridToWorld(table.x, table.y, _b);
+  const progress = reducedMotion ? (load.elapsed * 2 < load.duration ? 0 : 1)
+    : Math.min(1, (load.elapsed + alpha) / load.duration);
+  views.plate.position.set(from.x + (to.x - from.x) * progress,
+    0.55 + (reducedMotion ? 0 : Math.sin(progress * PI) * 0.16), from.z + (to.z - from.z) * progress);
+  (views.plate.userData.meal as Mesh).material.color.setHex(menuColors[load.dish] ?? 0xe3ac66);
+}
+
+function addHouseStyle(room: Group, layout: ExtendedRoom, door: Vector3, backZ: number): void {
+  const style = new Group();
+  if (layout.houseStyle === "art") {
+    const frame = counterProp(style, [0.93, 0.64, 0.075], [0, 0.68, 0], 0x765538);
+    frame.castShadow = true;
+    counterProp(style, [0.79, 0.50, 0.022], [0, 0.68, 0.047], 0xe1bd86);
+    counterProp(style, [0.42, 0.34, 0.026], [-0.12, 0.64, 0.061], 0x627870).rotation.z = 0.27;
+    counterProp(style, [0.19, 0.19, 0.029], [0.20, 0.78, 0.065], 0xad6257).rotation.z = -0.32;
+    style.position.z = backZ + 0.15;
+  } else if (layout.houseStyle === "wallpaper") {
+    for (let i = -3; i <= 3; i++) {
+      counterProp(style, [0.48, 0.54, 0.025], [i * 0.48, 0.6, 0], i % 2 ? 0x88564a : 0xa87963);
+    }
+    style.position.z = backZ + 0.11;
+  } else if (layout.houseStyle === "host") {
+    style.add(buildWaiter(0x9f70b1, false));
+    style.position.set(door.x + 0.7, 0, door.z - 0.1);
+  } else return;
+  room.add(style);
+}
+
+function addServiceRoomDetails(room: Group, layout: ExtendedRoom, w: number, backZ: number): void {
+  if (layout.roomLayout?.id === "terrace") {
+    for (const x of [-w * 0.31, w * 0.31]) {
+      counterProp(room, [0.93, 0.28, 0.48], [x, 0.14, backZ + 0.48], 0x70604b);
+      for (let i = -1; i <= 1; i++) {
+        const plant = new Mesh(new SphereGeometry(0.17, seg(12), seg(8)), mat(i % 2 ? 0x648852 : 0x719961));
+        plant.position.set(x + i * 0.23, 0.36, backZ + 0.47);
+        plant.scale.y = 1.3;
+        room.add(plant);
+      }
+    }
+  } else if (layout.roomLayout?.id === "banquet") {
+    const runner = new Mesh(new BoxGeometry(1.54, 0.018, 5.25), mat(0x794650, { roughness: 0.95 }));
+    runner.position.set(0, 0.014, 0.58);
+    room.add(runner);
+  }
 }
 
 // --- the board ------------------------------------------------------------------------------
@@ -280,13 +597,17 @@ let theme: Theme | null = null;
 let tableViews: Group[] = [];
 let stoveViews: Group[] = [];
 let waiterViews: Group[] = [];
+let passPlates: Group[] = [];
+let equipmentViews: EquipmentViews | null = null;
 const guestViews = new Map<number, Group>();
 let queueSpots: Vector3[] = [];
+let doorPos = new Vector3();
 let flickers: Mesh[] = [];
 let highlightSet = new Set<string>();
 let builtKey = "";
 let shakeAmp = 0, shakeT = 0;
 let time = 0;
+let lastFrameW = 1, lastFrameH = 1;
 
 function gridToWorld(x: number, y: number, out = new Vector3()): Vector3 {
   return out.set((x - (cfg!.grid.w - 1) / 2) * TILE, 0, (y - (cfg!.grid.h - 1) / 2) * TILE);
@@ -319,12 +640,22 @@ export function build(state: State, themeIn: Theme, seed: number): void {
   builtKey = lookKey();
   const detailed = !!look?.detailed;
   if (world) { scene.remove(world); disposeGroup(world); }
-  tableViews = []; stoveViews = []; waiterViews = []; flickers = [];
+  tableViews = []; stoveViews = []; waiterViews = []; passPlates = []; flickers = [];
+  equipmentViews = null;
   guestViews.clear();
   world = new Group();
   scene.add(world);
   const decor = RNG.derive(seed >>> 0, RNG.STREAM_DECOR);
   const { w, h } = cfg.grid;
+  const layout = extendedRoom(state);
+
+  // miniature diorama tabletop plinth under the room
+  const c0 = gridToWorld(0, 0), c1 = gridToWorld(w - 1, h - 1);
+  const cx = (c0.x + c1.x) / 2, cz = (c0.z + c1.z) / 2;
+  const plinth = new Mesh(new BoxGeometry(w * TILE + 0.85, 0.14, h * TILE + 0.85), mat(0x211813, { roughness: 0.92 }));
+  plinth.position.set(cx, -0.15, cz);
+  plinth.receiveShadow = true;
+  world.add(plinth);
 
   // floor tiles (checkerboard, instanced)
   const floor = new InstancedMesh(new BoxGeometry(TILE * 0.98, 0.08, TILE * 0.98),
@@ -343,130 +674,207 @@ export function build(state: State, themeIn: Theme, seed: number): void {
   floor.receiveShadow = true;
   world.add(floor);
 
-  // walls around the room
+  // walls around the room — cutaway low front rim, and a true open doorway cut into the right wall!
   const wallMat = mat(theme.wall, detailed ? { map: plasterTexture(), roughness: 0.92 } : {});
-  const c0 = gridToWorld(0, 0), c1 = gridToWorld(w - 1, h - 1);
-  const cx = (c0.x + c1.x) / 2, cz = (c0.z + c1.z) / 2;
-  const walls: { x: number; z: number; sx: number; sz: number }[] = [
-    { x: cx, z: c0.z - TILE / 2 - 0.15, sx: w * TILE + 0.4, sz: 0.3 },
-    { x: cx, z: c1.z + TILE / 2 + 0.15, sx: w * TILE + 0.4, sz: 0.3 },
-    { x: c0.x - TILE / 2 - 0.15, z: cz, sx: 0.3, sz: h * TILE + 0.4 },
-    { x: c1.x + TILE / 2 + 0.15, z: cz, sx: 0.3, sz: h * TILE + 0.4 },
+  const wallHeight = layout.roomLayout?.id === "terrace" ? 0.34 : 0.9;
+  const frontHeight = 0.18;
+  const entrance = layout.roomLayout?.entrance ?? [w - 1, Math.floor(h / 2)];
+  const doorP = gridToWorld(entrance[0]!, entrance[1]!);
+  const front = !!(layout.roomLayout && entrance[1] === h - 1);
+  const walls: { x: number; z: number; sx: number; sz: number; h: number }[] = [
+    { x: cx, z: c0.z - TILE / 2 - 0.15, sx: w * TILE + 0.4, sz: 0.3, h: wallHeight },
+    { x: cx, z: c1.z + TILE / 2 + 0.15, sx: w * TILE + 0.4, sz: 0.3, h: frontHeight },
+    { x: c0.x - TILE / 2 - 0.15, z: cz, sx: 0.3, sz: h * TILE + 0.4, h: wallHeight },
   ];
+  if (front) {
+    walls.push({ x: c1.x + TILE / 2 + 0.15, z: cz, sx: 0.3, sz: h * TILE + 0.4, h: wallHeight });
+  } else {
+    // Split the right wall above and below the 1.24-wide glowing doorway cut-out
+    const zMin = c0.z - TILE / 2 - 0.2, zMax = c1.z + TILE / 2 + 0.2;
+    const gapLo = doorP.z - 0.62, gapHi = doorP.z + 0.62;
+    if (gapLo > zMin + 0.05) walls.push({ x: c1.x + TILE / 2 + 0.15, z: (zMin + gapLo) / 2, sx: 0.3, sz: gapLo - zMin, h: wallHeight });
+    if (zMax > gapHi + 0.05) walls.push({ x: c1.x + TILE / 2 + 0.15, z: (gapHi + zMax) / 2, sx: 0.3, sz: zMax - gapHi, h: wallHeight });
+  }
   for (const wl of walls) {
-    const m = new Mesh(new BoxGeometry(wl.sx, 0.9, wl.sz), wallMat);
-    m.position.set(wl.x, 0.45, wl.z);
+    const m = new Mesh(new BoxGeometry(wl.sx, wl.h, wl.sz), wallMat);
+    m.position.set(wl.x, wl.h / 2, wl.z);
     m.castShadow = m.receiveShadow = true;
     world.add(m);
   }
-  // kitchen counter along row 0
+  // wooden cap rail along every wall top (gives crisp diorama edge on every tier)
+  const railMat = mat(new Color(theme.wood).multiplyScalar(0.65), detailed ? { map: woodTexture(), roughness: 0.6 } : {});
+  for (const wl of walls) {
+    const rail = new Mesh(new BoxGeometry(wl.sx + 0.04, 0.055, wl.sz + 0.04), railMat);
+    rail.position.set(wl.x, wl.h + 0.028, wl.z);
+    rail.castShadow = true;
+    world.add(rail);
+  }
+  // kitchen counter along row 0 with warm stone pass top
   const counter = new Mesh(new BoxGeometry(w * TILE * 0.9, 0.45, 0.5), mat(theme.wood, detailed ? { map: woodTexture() } : {}));
   counter.position.set(cx, 0.22, c0.z);
   counter.castShadow = counter.receiveShadow = true;
   world.add(counter);
+  const slab = new Mesh(new BoxGeometry(w * TILE * 0.9 + 0.06, 0.04, 0.56),
+    gloss(0x8c7f70, { roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.22, envMapIntensity: 0.4 }));
+  slab.position.set(cx, 0.465, c0.z);
+  slab.castShadow = slab.receiveShadow = true;
+  world.add(slab);
+  // Cozy kitchen counter accents (brass urn & wooden cutting board on the far right end)
+  const board = new Mesh(new BoxGeometry(0.42, 0.035, 0.28), mat(0x9a6b3e, { roughness: 0.7 }));
+  board.position.set(c1.x - 0.72, 0.502, c0.z);
+  const urn = new Mesh(new CylinderGeometry(0.11, 0.13, 0.28, seg(12)), mat(0xc9964a, { metalness: 0.65, roughness: 0.35 }));
+  urn.position.set(c1.x - 0.24, 0.62, c0.z - 0.04);
+  const urnLid = new Mesh(new SphereGeometry(0.09, seg(10), seg(8)), mat(0xe6b968, { metalness: 0.7, roughness: 0.3 }));
+  urnLid.position.set(c1.x - 0.24, 0.77, c0.z - 0.04);
+  world.add(board, urn, urnLid);
 
+  // Visible cooked-plate pass along the kitchen counter (shows ready stock directly on the 3D counter)
+  const maxPassPlates = 12;
+  const passStartX = cx - (w * TILE * 0.34);
+  const passEndX = cx + (w * TILE * 0.4);
+  for (let i = 0; i < maxPassPlates; i++) {
+    const pg = new Group();
+    const pBase = new Mesh(new CylinderGeometry(0.14, 0.12, 0.03, seg(16)), gloss(0xf7f1e3, { roughness: 0.25, clearcoat: 0.85 }));
+    const pFood = new Mesh(new SphereGeometry(0.08, seg(10), seg(8)), mat(0xe89b44, { roughness: 0.45, emissive: 0x6b3c10, emissiveIntensity: 0.35 }));
+    pFood.scale.set(1, 0.58, 1); pFood.position.y = 0.026;
+    pg.add(pBase, pFood);
+    const colIdx = i % 6, stackIdx = Math.floor(i / 6);
+    const px = passStartX + ((passEndX - passStartX) * (colIdx + 0.5)) / 6;
+    pg.position.set(px, 0.505 + stackIdx * 0.055, c0.z + 0.06);
+    pg.visible = false;
+    world.add(pg);
+    passPlates.push(pg);
+  }
+
+  // festoon of warm bulbs strung above the back wall (warm bistro ambiance on every tier)
+  const backZ = walls[0]!.z;
+  const span = w * TILE + 0.2, nBulbs = detailed ? Math.max(6, Math.round(w * 1.4)) : Math.max(5, Math.round(w * 0.85));
+  const pts: Vector3[] = [];
+  for (let i = 0; i <= nBulbs; i++) {
+    const t = i / nBulbs;
+    const x = cx - span / 2 + t * span;
+    const y = 1.32 - Math.sin(t * PI * 3) ** 2 * 0.14;
+    pts.push(new Vector3(x, y + 0.04, backZ));
+    if (i > 0 && i < nBulbs) {
+      const bulb = new Mesh(new SphereGeometry(0.065, seg(10), seg(8)), glow(0xffc982, 2.0));
+      bulb.position.set(x, y, backZ);
+      bulb.userData.base = 2.0; bulb.userData.phase = i * 1.7;
+      bulb.noAO = true;
+      world.add(bulb);
+      flickers.push(bulb);
+    }
+  }
+  const cordMat = new MeshBasicMaterial({ color: 0x1a120c });
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]!, b = pts[i + 1]!;
+    const len = a.distanceTo(b);
+    const cord = new Mesh(new CylinderGeometry(0.008, 0.008, len, 4), cordMat);
+    cord.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, a.z);
+    cord.rotation.z = Math.atan2(b.y - a.y, b.x - a.x) - PI / 2;
+    cord.noAO = true;
+    world.add(cord);
+  }
+  for (const p of [pts[0]!, pts[pts.length - 1]!]) {
+    const post = new Mesh(new CylinderGeometry(0.03, 0.03, 0.48, seg(8)), mat(0x2a2320, { metalness: 0.6, roughness: 0.4 }));
+    post.position.set(p.x, 1.12, p.z);
+    world.add(post);
+  }
+
+  // street outside: warm evening tabletop/lamplight surround on every tier (eliminates flat black void)
+  const street = new Mesh(new PlaneGeometry(28, 28), new MeshBasicMaterial({ map: streetTexture() }));
+  street.rotation.x = -PI / 2;
+  street.position.set(cx, -0.22, cz);
+  street.noAO = true;
+  world.add(street);
   if (detailed) {
-    // wooden cap rail along every wall top
-    const railMat = mat(new Color(theme.wood).multiplyScalar(0.55), { map: woodTexture(), roughness: 0.6 });
-    for (const wl of walls) {
-      const rail = new Mesh(new BoxGeometry(wl.sx + 0.04, 0.06, wl.sz + 0.04), railMat);
-      rail.position.set(wl.x, 0.93, wl.z);
-      rail.castShadow = true;
-      world.add(rail);
+    // decorative exterior bollards (only when detailed is on, neatly grounded on the street)
+    const props = new InstancedMesh(new CylinderGeometry(0.09, 0.11, 0.48, seg(10)), mat(theme.wood, { map: woodTexture() }), 6);
+    for (let i = 0; i < 6; i++) {
+      const px = c0.x - TILE * (0.9 + decor.next() * 0.55);
+      const pz = c0.z + decor.next() * (c1.z - c0.z);
+      _m.makeTranslation(px, 0.02, pz);
+      props.setMatrixAt(i, _m);
     }
-    // counter top: polished stone slab
-    const slab = new Mesh(new BoxGeometry(w * TILE * 0.9 + 0.06, 0.04, 0.56),
-      gloss(0x847869, { roughness: 0.4, clearcoat: 0.6, clearcoatRoughness: 0.2, envMapIntensity: 0.4 }));
-    slab.position.set(cx, 0.465, c0.z);
-    slab.castShadow = slab.receiveShadow = true;
-    world.add(slab);
-    // festoon of warm bulbs strung above the back wall
-    const backZ = walls[0]!.z;
-    const span = w * TILE + 0.2, n = Math.max(6, Math.round(w * 1.4));
-    const pts: Vector3[] = [];
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      const x = cx - span / 2 + t * span;
-      const y = 1.35 - Math.sin(t * PI * 3) ** 2 * 0.14;
-      pts.push(new Vector3(x, y + 0.04, backZ));
-      if (i > 0 && i < n) {
-        const bulb = new Mesh(new SphereGeometry(0.06, seg(10), seg(8)), glow(0xffc47a, 1.9));
-        bulb.position.set(x, y, backZ);
-        bulb.userData.base = 1.9; bulb.userData.phase = i * 1.7;
-        bulb.noAO = true;
-        world.add(bulb);
-        flickers.push(bulb);
-      }
-    }
-    // the cord between the bulbs (the browser build's Line): thin cylinders
-    const cordMat = new MeshBasicMaterial({ color: 0x1a120c });
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i]!, b = pts[i + 1]!;
-      const len = a.distanceTo(b);
-      const cord = new Mesh(new CylinderGeometry(0.008, 0.008, len, 4), cordMat);
-      cord.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, a.z);
-      cord.rotation.z = Math.atan2(b.y - a.y, b.x - a.x) - PI / 2;
-      cord.noAO = true;
-      world.add(cord);
-    }
-    // posts holding the festoon at both ends
-    for (const p of [pts[0]!, pts[pts.length - 1]!]) {
-      const post = new Mesh(new CylinderGeometry(0.03, 0.03, 0.5, seg(8)), mat(0x2a2320, { metalness: 0.6, roughness: 0.4 }));
-      post.position.set(p.x, 1.13, p.z);
-      world.add(post);
-    }
-    // street outside: warm pool of light that fades into the backdrop
-    const street = new Mesh(new PlaneGeometry(60, 60), mat(0x9a9a9a, { map: streetTexture(), roughness: 1, envMapIntensity: 0.1 }));
-    street.rotation.x = -PI / 2;
-    street.position.set(cx, -0.085, cz);
-    street.receiveShadow = true;
-    world.add(street);
+    props.instanceMatrix.needsUpdate = true;
+    props.castShadow = true;
+    world.add(props);
   }
 
-  // decorative props (seeded decor stream; never affects rules)
-  const props = new InstancedMesh(new CylinderGeometry(0.09, 0.11, 0.5, seg(10)), mat(theme.wood, detailed ? { map: woodTexture() } : {}), 6);
-  for (let i = 0; i < 6; i++) {
-    const px = c0.x - TILE * (0.9 + decor.next() * 0.6);
-    const pz = c0.z + decor.next() * (c1.z - c0.z);
-    _m.makeTranslation(px, 0.25, pz);
-    props.setMatrixAt(i, _m);
-  }
-  props.instanceMatrix.needsUpdate = true;
-  props.castShadow = true;
-  world.add(props);
-
-  // tables (walled-off spots: 35 % opacity behind a construction barrier)
+  // tables (walled-off spots: solid wooden expansion crate; table + candle reveal cleanly on Expand floor!)
   for (const t of state.tables) {
-    ghost = t.open ? 0 : 0.35;
-    const v = buildTable(theme, detailed);
-    ghost = 0;
+    const v = buildTable(theme, detailed, t.id + 1);
     v.position.copy(gridToWorld(t.x, t.y));
-    if (!t.open) {
-      const bar = new Mesh(new BoxGeometry(0.8, 0.4, 0.8), mat(0x777066, { roughness: 1 }));
-      bar.position.y = 0.2; bar.rotation.y = 0.6;
-      bar.castShadow = true;
-      v.add(bar);
-      v.userData.barrier = bar;
-    }
+    const body = v.userData.body as Group | undefined;
+    if (body) body.visible = t.open;
+    const badge = v.userData.badge as Mesh | undefined;
+    if (badge) badge.visible = t.open;
     const flame = v.userData.flame as Mesh | undefined;
-    if (flame) { flame.userData.base = 3.2; flame.userData.phase = t.id * 2.3; flickers.push(flame); }
+    if (flame) {
+      flame.userData.base = 3.2; flame.userData.phase = t.id * 2.3; flickers.push(flame);
+    }
+    if (!t.open) {
+      const crate = new Group();
+      const box = new Mesh(new BoxGeometry(0.72, 0.48, 0.72), mat(0x765538, { roughness: 0.88 }));
+      box.position.y = 0.24; box.castShadow = true;
+      const lid = new Mesh(new BoxGeometry(0.76, 0.06, 0.76), mat(0x8c6745, { roughness: 0.8 }));
+      lid.position.y = 0.49;
+      const band = new Mesh(new BoxGeometry(0.74, 0.09, 0.74), mat(0xe8a54b, { roughness: 0.55 }));
+      band.position.y = 0.25;
+      crate.add(box, lid, band);
+      crate.rotation.y = 0.14;
+      v.add(crate);
+      v.userData.barrier = crate;
+    }
+    if (state.kitchen) buildOrderPlaque(v);
     world.add(v);
     tableViews[t.id] = v;
   }
   // stoves
   for (const s of state.stoves) {
-    const v = buildStove(theme, look?.particles === "high");
+    const v = buildStove(theme, look?.particles === "high", !!layout.equipment?.chores);
     v.position.copy(gridToWorld(s.x, s.y));
     world.add(v);
     stoveViews[s.id] = v;
   }
-  // door marker + queue spots on the right edge
-  const doorP = gridToWorld(w - 1, Math.floor(h / 2));
-  const door = new Mesh(new BoxGeometry(0.2, 1.1, 1.2), mat(theme.glow, { emissive: theme.glow, emissiveIntensity: 1.1 }));
-  door.position.set(doorP.x + TILE / 2 + 0.15, 0.55, doorP.z);
-  world.add(door);
+  const prepStations = state.cfg.kitchen?.prep ? state.kitchen?.prepStations : undefined;
+  if (prepStations) {
+    for (const pan of prepPans) addPrepStation(world, pan, prepStations[pan]);
+  }
+  if (storedEquipment(state)) {
+    equipmentViews = buildEquipment(state, world);
+    syncEquipment(state, equipmentViews, 0);
+  }
+  // Luminous open doorway portal inside the cut-out wall, framed by warm wooden jambs + lintel.
+  doorPos.copy(doorP);
+  const doorGroup = new Group();
+  const door = new Mesh(new BoxGeometry(0.14, 0.96, 1.18), new MeshBasicMaterial({ color: 0xffd27a }));
+  door.position.set(0.06, 0.48, 0);
+  door.noAO = true;
+  const frameMat = mat(new Color(theme.wood).multiplyScalar(0.62), { roughness: 0.65 });
+  const jambL = new Mesh(new BoxGeometry(0.32, 1.0, 0.08), frameMat); jambL.position.set(0, 0.5, -0.62);
+  const jambR = new Mesh(new BoxGeometry(0.32, 1.0, 0.08), frameMat); jambR.position.set(0, 0.5, 0.62);
+  const lintel = new Mesh(new BoxGeometry(0.32, 0.08, 1.32), frameMat); lintel.position.set(0, 0.98, 0);
+  doorGroup.add(door, jambL, jambR, lintel);
+  if (front) {
+    doorGroup.rotation.y = PI / 2;
+    doorGroup.position.set(doorP.x, 0, doorP.z + TILE / 2 + 0.15);
+  } else doorGroup.position.set(doorP.x + TILE / 2 + 0.15, 0, doorP.z);
+  world.add(doorGroup);
+  // Soft radial welcome light pool on the floor inside the glowing entrance
+  const matPool = new Mesh(new PlaneGeometry(1.5, 1.5),
+    new MeshBasicMaterial({ map: doorGlowTexture(), transparent: true, depthWrite: false }));
+  matPool.rotation.x = -PI / 2;
+  if (front) matPool.rotation.z = -PI / 2;
+  matPool.position.set(doorP.x - (front ? 0 : 0.15), 0.018, doorP.z - (front ? 0.15 : 0));
+  matPool.noAO = true;
+  world.add(matPool);
   queueSpots = [];
-  for (let i = 0; i < 8; i++) queueSpots.push(new Vector3(doorP.x, 0, doorP.z + (i + 0.6) * 0.7));
+  const lineSide = doorP.x > 0 ? -1 : 1;
+  for (let i = 0; i < 8; i++) queueSpots.push(front
+    ? new Vector3(doorP.x + lineSide * (i + 0.2) * 0.7, 0, doorP.z + 0.86)
+    : new Vector3(doorP.x, 0, doorP.z + (i + 0.6) * 0.7));
+  addServiceRoomDetails(world, layout, w, walls[0]!.z);
+  addHouseStyle(world, layout, doorP, walls[0]!.z);
   // waiters
   for (const wt of state.waiters) {
     const v = buildWaiter(wt.kind === "player" ? 0xe8a54b : 0x7ec8e8, wt.kind === "player");
@@ -495,17 +903,20 @@ let camBase = { pos: new Vector3(0, 10, 10), target: new Vector3() };
  * rectangle's centre. */
 export function frameRoom(rect: Rect, fw: number, fh: number): void {
   if (!cfg) return;
+  lastFrameW = Math.max(1, fw);
+  lastFrameH = Math.max(1, fh);
   const key = [rect.x, rect.y, rect.w, rect.h, fw, fh].map((n) => Math.round(n)).join(",") + cfg.id;
   if (key === fitKey) return;
   fitKey = key;
   const aspect = rect.w / rect.h;
   const { w, h } = cfg.grid;
   const c = gridToWorld((w - 1) / 2, (h - 1) / 2);
-  const hw = (w / 2) * TILE + 1.2, hd = (h / 2) * TILE + 1.2;
-  const dir = new Vector3(0, CAM_ELEV, CAM_BACK).normalize();
+  const portrait = aspect < 0.85;
+  const hw = (w / 2) * TILE + (portrait ? 0.34 : 0.44), hd = (h / 2) * TILE + (portrait ? 0.34 : 0.44);
+  const dir = new Vector3(0, portrait ? CAM_ELEV * 0.84 : CAM_ELEV * 0.94, portrait ? CAM_BACK * 1.08 : CAM_BACK).normalize();
   const up = new Vector3(0, dir.z, -dir.y); // the view's up, perpendicular to its axis
   const tanHalf = Math.tan((CAM_FOV * PI) / 180 / 2);
-  const margin = 0.9;
+  const margin = portrait ? 0.98 : 0.96;
   // Corners in view space about the target (x right, y up, z toward the camera).
   const pts: [number, number, number][] = [];
   for (const x of [-hw, hw]) for (const z of [-hd, hd]) for (const y of [0, 1.6]) {
@@ -533,7 +944,8 @@ export function reframe(): void { fitKey = ""; shakeT = 0; }
 
 // --- picking -------------------------------------------------------------------------------
 const _ray = new Raycaster();
-export type Pick = { kind: "table"; id: number } | { kind: "stove" } | { kind: "tile"; x: number; y: number };
+export type Pick = { kind: "table"; id: number } | { kind: "stove" } | { kind: "prep"; pan: typeof prepPans[number] } |
+  { kind: "tile"; x: number; y: number };
 /** The tile under the ray on the plane y = `height`, or null. */
 function tileAt(height: number): { x: number; y: number; fx: number; fy: number } | null {
   const o = _ray.ray.origin, dir = _ray.ray.direction;
@@ -545,15 +957,26 @@ function tileAt(height: number): { x: number; y: number; fx: number; fy: number 
   return { x: Math.round(fx), y: Math.round(fy), fx, fy };
 }
 /** What a window pixel points at: a table (its pick cylinder, radius 0.5),
- * a stove (its box), else a floor tile. */
+ * a stove or prep counter (its box), else a floor tile. */
 export function pick(x: number, y: number): Pick | null {
   if (!cfg || !lastState) return null;
   _ray.setFromCamera(pointerToNdc(x, y), camera);
   for (const height of [0.6, 0.3]) {
     const hit = tileAt(height);
     if (!hit) continue;
-    for (const t of lastState.tables) if (Math.hypot(hit.fx - t.x, hit.fy - t.y) <= 0.5) return { kind: "table", id: t.id };
+    // A waiting guest's table is a bigger target for a fingertip (the lit one).
+    for (const t of lastState.tables) {
+      const waiting = t.open && lastState.guests.some((g) => g.tableId === t.id && g.status === "seated");
+      if (Math.hypot(hit.fx - t.x, hit.fy - t.y) <= (waiting ? 0.85 : 0.5)) return { kind: "table", id: t.id };
+    }
     for (const s of lastState.stoves) if (Math.abs(hit.fx - s.x) <= 0.45 && Math.abs(hit.fy - s.y) <= 0.4) return { kind: "stove" };
+    const stations = lastState.cfg.kitchen?.prep ? lastState.kitchen?.prepStations : undefined;
+    if (stations) {
+      for (const pan of prepPans) {
+        const tile = stations[pan];
+        if (Math.abs(hit.fx - tile.x) <= 0.42 && Math.abs(hit.fy - tile.y) <= 0.39) return { kind: "prep", pan };
+      }
+    }
   }
   const floor = tileAt(0);
   if (!floor || floor.x < 0 || floor.y < 0 || floor.x >= cfg.grid.w || floor.y >= cfg.grid.h) return null;
@@ -564,10 +987,25 @@ export function pick(x: number, y: number): Pick | null {
 export function setHighlights(list: string[]): void { highlightSet = new Set(list); }
 export function setReducedMotion(on: boolean): void { reducedMotion = on; }
 /** A small camera impulse on serve and a stronger one on win / lose. */
-export function event(kind: string): void {
+export function event(kind: string, tableId?: number): void {
+  if (kind === "serve" && tableId != null) {
+    const tv = tableViews[tableId];
+    if (tv) tv.userData.burstT = 0.45;
+  }
   if (reducedMotion) return;
   if (kind === "serve") { shakeAmp = 0.03; shakeT = 0.18; }
   else if (kind === "win" || kind === "lose") { shakeAmp = 0.08; shakeT = 0.4; }
+}
+/** Projects a table's world position (above tabletop) to framebuffer physical pixels. */
+export function projectTable(tableId: number): { x: number; y: number } | null {
+  if (!cfg || !lastState) return null;
+  const t = lastState.tables[tableId];
+  if (!t) return null;
+  const p = gridToWorld(t.x, t.y, new Vector3());
+  p.y = 0.85;
+  camera.updateMatrixWorld();
+  p.project(camera);
+  return { x: (p.x * 0.5 + 0.5) * lastFrameW, y: (0.5 - p.y * 0.5) * lastFrameH };
 }
 
 const cGreen = new Color(0x7fd08a), cAmber = new Color(0xffb35c), cRed = new Color(0xe0574d);
@@ -584,35 +1022,84 @@ export function sync(state: State, prev: { id: number; x: number; y: number }[] 
   if (!world || state.cfg.id !== cfg?.id) return;
   lastState = state;
   const moving = !reducedMotion && !!look?.animated;
-  // tables: open state changes + patience rings
+  if (equipmentViews) syncEquipment(state, equipmentViews, alpha);
+  // tables: open state changes + patience rings + served plate + eating progress
   for (const t of state.tables) {
     const v = tableViews[t.id];
     if (!v) continue;
     if (t.open && v.userData.barrier) {
-      const bar = v.userData.barrier as Mesh;
+      const bar = v.userData.barrier as Object3D;
       v.remove(bar);
       disposeGroup(bar);
       v.userData.barrier = null;
-      v.traverse((o) => { if (o instanceof Mesh && o !== v.userData.ring && o.material.transparent && o.material.opacity < 0.5) { o.material.opacity = 1; o.material.transparent = false; } });
+      const body = v.userData.body as Group | undefined;
+      if (body) body.visible = true;
+      const badge = v.userData.badge as Mesh | undefined;
+      if (badge) badge.visible = true;
     }
     const ring = v.userData.ring as Mesh;
+    const eatRing = v.userData.eatRing as Mesh | undefined;
+    const plate = v.userData.plate as Group | undefined;
     const g = t.guestId != null ? state.guests.find((x) => x.id === t.guestId && x.status === "seated") : undefined;
+    const eating = t.guestId != null ? state.guests.find((x) => x.id === t.guestId && x.status === "eating") : undefined;
+    syncOrderPlaque(v, g?.order, g?.delivered);
+    if (plate) plate.visible = !!eating;
+    if (eatRing) {
+      eatRing.visible = !!eating;
+      if (eating) {
+        const rem = Math.max(0.15, (eating.eatTicks ?? 15) / 30);
+        eatRing.scale.setScalar(0.68 + 0.34 * rem);
+      }
+    }
     const lit = highlightSet.has("table:" + t.id);
     if (g) {
       ring.visible = true;
-      ring.material.color.copy(patienceColor(Math.max(0, g.patience / g.maxPatience), tmpColor));
-      ring.scale.setScalar(lit ? 1.18 : 1);
+      const ratio = Math.max(0, g.patience / g.maxPatience);
+      ring.material.color.copy(patienceColor(ratio, tmpColor));
+      const urgentPulse = !reducedMotion && ratio < 0.3 ? 1 + 0.08 * Math.sin(time * 10) : 1;
+      ring.scale.setScalar((lit ? 1.15 : 1) * urgentPulse);
     } else if (lit) {
       ring.visible = true;
       ring.material.color.setHex(0xffd27a);
-      ring.scale.setScalar(1.18);
+      ring.scale.setScalar(1.15);
     } else ring.visible = false;
   }
-  // stoves: burner glow + steam while cooking
+  // visible cooked plates on the kitchen counter pass
+  for (let i = 0; i < passPlates.length; i++) {
+    const pg = passPlates[i]!;
+    pg.visible = i < state.stock;
+    if (pg.visible && moving) pg.position.y = 0.505 + Math.floor(i / 6) * 0.055 + 0.008 * Math.sin(time * 3 + i);
+  }
+  // stoves: burner glow + cooking progress bar + steam while cooking
+  const equipment = storedEquipment(state);
   for (const s of state.stoves) {
-    const v = stoveViews[s.id];
+    let v = stoveViews[s.id];
+    if (!v && theme) {
+      v = buildStove(theme, look?.particles === "high", !!extendedRoom(state).equipment?.chores);
+      v.position.copy(gridToWorld(s.x, s.y));
+      world.add(v);
+      stoveViews[s.id] = v;
+    }
     if (!v) continue;
-    const cooking = s.progress > 0;
+    const service = equipment?.stoves[s.id];
+    const warning = v.userData.serviceIndicator as Mesh | undefined;
+    if (warning) {
+      warning.visible = !!service?.due;
+      warning.material.color.setHex(service?.stalled ? 0xe65349 : 0xffac5c);
+      em(warning).emissiveIntensity = service?.stalled ? 1.8 : 0.75;
+    }
+    const cooking = s.progress > 0 && !service?.stalled;
+    const progFill = v.userData.progFill as Mesh | undefined;
+    if (progFill) {
+      const cookGoal = s.dish ? Math.max(10, Math.round(40 * (state.cfg.kitchen?.cookPercent ?? 100) / 100)) : 40;
+      const frac = Math.min(1, Math.max(0, s.progress / cookGoal));
+      progFill.visible = cooking && frac > 0.02;
+      if (progFill.visible) {
+        progFill.scale.x = Math.max(0.04, frac);
+        progFill.position.x = -0.32 * (1 - frac);
+        progFill.material.color.setHex(frac > 0.8 ? 0xffd27a : 0xe8a54b);
+      }
+    }
     em(v.userData.burner as Mesh).emissiveIntensity = cooking ? 2.2 + (moving ? 0.35 * Math.sin(time * 9 + s.id) : 0) : 0.15;
     const puffs = v.userData.steam as Mesh[];
     puffs.forEach((steam, i) => {
@@ -676,7 +1163,21 @@ export function sync(state: State, prev: { id: number; x: number; y: number }[] 
     } else if (g.tableId != null) {
       const t = state.tables[g.tableId]!;
       gridToWorld(t.x, t.y, _a);
-      v.position.set(_a.x + 0.55, 0, _a.z); // sits beside the table
+      const seatX = _a.x + 0.48, seatZ = _a.z;
+      if (g.status === "queue" && (g.seatTicks ?? 0) > 0 && !reducedMotion) {
+        const walk = Math.min(1, Math.max(0, 1 - (g.seatTicks ?? 0) / 12));
+        // Clean 2-segment L-path along the aisle so guests walk around tables instead of through chairs
+        const aisleZ = doorPos.z;
+        if (walk < 0.65) {
+          const u = walk / 0.65;
+          v.position.set(doorPos.x + (seatX - doorPos.x) * u, 0, aisleZ);
+        } else {
+          const u = (walk - 0.65) / 0.35;
+          v.position.set(seatX, 0, aisleZ + (seatZ - aisleZ) * u);
+        }
+      } else {
+        v.position.set(seatX, 0, seatZ); // sits beside the table
+      }
     }
     if (moving) v.position.y += 0.012 * (1 + Math.sin(time * 2.2 + (v.userData.phase as number))); // idle bob
   }
@@ -724,14 +1225,20 @@ export function applyLook(next: Look): void {
   renderer.shadowMap.type = PCFSoftShadowMap;
   keyLight.castShadow = shadows;
   // Since minor 23 the engine keeps the game's mapSize whatever the level, so the level's size is set here.
-  if (shadows) keyLight.shadow.mapSize = next.shadows;
+  if (shadows) {
+    keyLight.shadow.mapSize = next.shadows;
+    // Engine 1.58.0 PCSS contact-hardening shadows (sharp near table legs & feet, softer higher up).
+    (keyLight.shadow as unknown as { penumbra?: { angle: number } | null }).penumbra = { angle: 1.4 };
+  } else {
+    (keyLight.shadow as unknown as { penumbra?: { angle: number } | null }).penumbra = null;
+  }
   if (next.reflections) {
     buildEnvironment();
     scene.environment = envTex;
-    fill.intensity = 0.55;
+    fill.intensity = 0.62;
   } else {
     scene.environment = null;
-    fill.intensity = 0.9;
+    fill.intensity = 1.08;
   }
   applyEnvMaps();
   // The browser build's composer chain with the level's effects (levelSettings()): which run, AO's
@@ -772,5 +1279,22 @@ export function frame(dtRaw: number): void {
     const a = shakeAmp * Math.max(0, shakeT);
     camera.position.x += (Math.random() - 0.5) * a;
     camera.position.z += (Math.random() - 0.5) * a;
+  }
+  // Animate table serve celebration bursts
+  for (const tv of tableViews) {
+    if (!tv) continue;
+    const bt = (tv.userData.burstT as number) || 0;
+    const burst = tv.userData.burst as Mesh | undefined;
+    if (!burst) continue;
+    if (bt > 0) {
+      const next = Math.max(0, bt - dt);
+      tv.userData.burstT = next;
+      const p = 1 - next / 0.45;
+      burst.visible = true;
+      burst.scale.setScalar(1 + p * 0.95);
+      burst.material.opacity = (1 - p) * 0.85;
+    } else if (burst.visible) {
+      burst.visible = false;
+    }
   }
 }

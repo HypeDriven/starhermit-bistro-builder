@@ -12,8 +12,8 @@ cover=cover.jpg
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.58.0
+engine.minor=58
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -40,9 +40,14 @@ control.pause=KeyP+Escape | Pause
 control.prev_action=BracketLeft | Previous action
 control.next_action=BracketRight | Next action
 control.commit=Space | Do the chosen action
+control.buy_tray=KeyQ | Buy bigger tray
+control.buy_helper=KeyW | Hire helper
+control.buy_stove=KeyE | Buy extra stove
+control.buy_expand=KeyR | Expand floor
 engine.group.table1=Tables
 engine.group.pickup=Service
 engine.group.prev_action=Action picker
+engine.group.buy_tray=Upgrades
 
 # Gamepad defaults: the D-pad picks one of the legal actions, A does it.
 engine.gamepad.pickup=West

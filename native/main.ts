@@ -20,7 +20,7 @@ import { frame, levelSettings, onFixedUpdate, onPreferencesChange, onQuit, onRen
 import { bindingLabel, onAction, onPointerButton, onTouch } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded } from "starhermit:platform";
-import { Content, RNG, Rules, Store, type BoardEntry, type Cfg, type Command, type Item, type Legal, type Lesson, type State, type Terminal } from "./classic.ts";
+import { Content, RNG, Rules, Store, type BoardEntry, type Campaign, type Cfg, type Command, type Dish, type Item, type Legal, type Lesson, type Recipe, type ServicePlan, type State, type Terminal } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { onLocaleChange, t } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -32,21 +32,27 @@ import { applyPalette, initStyles } from "./style.ts";
 const BUILD = "1.0.0";
 const STEPS_PER_TICK = 6; // 60 fixed steps a second, a rules tick every 100 ms
 
-export type ScreenName = "title" | "modes" | "learn" | "journey" | "practice" | "challenge" | "daily" | "settings" | "help" | "profile" | "leaderboard" | "paused" | "results";
+export type ScreenName = "title" | "modes" | "campaign" | "learn" | "journey" | "practice" | "challenge" | "daily" | "settings" | "help" | "profile" | "leaderboard" | "paused" | "results";
 export interface ResultsView {
-  term: Terminal; unlocked: string[]; envelope: { contentVersion: number; build: string };
+  term: Terminal; earned: number; bestStreak: number; unlocked: string[]; envelope: { contentVersion: number; build: string };
   cfg: Cfg; mode: string; lb: { posted: boolean; rank: number | null } | null; posting: boolean;
   local: BoardEntry[];
 }
+export interface FloatPop {
+  id: number; text: string; sub?: string; table?: number; kind: "earn" | "loss" | "buy"; born: number; dur: number;
+}
 interface LessonRun { id: string; title: string; steps: Lesson["steps"]; step: number; pendingServe: boolean; pendingPickup: boolean }
+interface RewindPoint { state: string; commands: number; hashes: number }
 export interface Game {
   state: State; cfg: Cfg; mode: string; lesson: LessonRun | null;
   commands: { tick: number; id: string; cmd: Command }[]; hashes: { tick: number; hash: string }[];
-  cmdIds: Set<string>; cmdSeq: number; undoStack: string[]; over: boolean; paused: boolean;
+  cmdIds: Set<string>; cmdSeq: number; undoStack: RewindPoint[]; over: boolean; paused: boolean;
   prev: { id: number; x: number; y: number }[] | null; invalidCount: number; speed: number;
   urgentSeen: Set<number>; replayT0: number; sub: number;
   countdown: { beat: number; left: number } | null;
   lessonEndIn: number; resultsIn: number; pendingResults: ResultsView | null;
+  streak: number; bestStreak: number; pops: FloatPop[];
+  queuedServe: { table: number; untilTick: number } | null;
 }
 
 export const app = {
@@ -59,12 +65,16 @@ export const app = {
   banner: null as { text: string; until: number } | null,
   caption: null as { text: string; until: number } | null,
   /** The compact layout's open drawer. */
-  drawer: null as "left" | "right" | null,
+  drawer: null as "left" | "right" | "kitchen" | null,
   results: null as ResultsView | null,
   confirmReset: false,
   signedOut: false,
   /** The gamepad's chosen legal action (D-pad left/right). */
   padIdx: 0,
+  servicePlan: null as ServicePlan | null,
+  newCampaign: null as Campaign | null,
+  trayDish: null as Dish | null,
+  toastOffset: 20,
 };
 export let game: Game | null = null;
 export const settings = platform.settings;
@@ -80,7 +90,11 @@ export function cfgName(cfg: Cfg | null | undefined): string {
   if (cfg.kind === "practice") return t("pd." + id.replace(/^practice-/, ""), null, cfg.name);
   if (cfg.kind === "daily") return t("daily.name", { date: cfg.date ?? "" }, cfg.name);
   if (cfg.kind === "learn") return t("l." + id.replace(/^learn-/, ""), null, cfg.name);
+  if (cfg.kind === "campaign") return t("service.day", { n: (cfg.campaignDay ?? 0) + 1 }, `Service ${(cfg.campaignDay ?? 0) + 1}`);
   return cfg.name || "";
+}
+export function dishName(dish: Dish): string {
+  return t(`dish.${dish}`, null, Rules.RECIPES[dish].name);
 }
 export function fmtClock(msRemaining: number): string {
   const s = Math.max(0, Math.ceil(msRemaining / 1000));
@@ -100,6 +114,7 @@ export function hintText(h: ReturnType<typeof Rules.hint> | null): string {
   if (!h) return "";
   let v = h.vars ?? {};
   if (h.key === "hint.upgrade") v = { item: buyLabel(v.item as Item), n: v.n! };
+  if (h.action && h.action.type !== "serve" && h.action.type !== "buy" && (h.action.type !== "pickup" || h.action.dish)) return kitchenActionLabel(h.action);
   return h.key ? t(h.key, v, h.text) : h.text;
 }
 export const utcDate = (): string => new Date(Date.now()).toISOString().slice(0, 10);
@@ -121,10 +136,19 @@ export function keysText(): string {
   });
 }
 
+let lastInvalidToast = { text: "", at: -10 };
+let popSeq = 0;
 export function announce(msg: string): void { if (msg) ui.announce(msg); }
 export function toast(text: string, invalid = false): void {
-  ui.toast!(text, { kind: invalid ? "warning" : "info", duration: 2.6, position: "bottom", offset: 20, style: invalid ? "toast-invalid" : "toast", announce: false });
+  const tNow = now();
+  if (invalid && text === lastInvalidToast.text && tNow - lastInvalidToast.at < 1.8) return;
+  if (invalid) lastInvalidToast = { text, at: tNow };
+  ui.toast!(text, { kind: invalid ? "warning" : "info", duration: 2.4, position: "bottom", offset: app.screen ? 20 : app.toastOffset, style: invalid ? "toast-invalid" : "toast", announce: false });
   if (invalid) announce(t("invalid.announce", { text }));
+}
+function pushPop(g: Game, pop: Omit<FloatPop, "id" | "born">): void {
+  g.pops.push({ ...pop, id: ++popSeq, born: now() });
+  if (g.pops.length > 10) g.pops.shift();
 }
 function banner(text: string, ms: number): void { app.banner = { text, until: now() + ms / 1000 }; }
 audio.setOnCaption((event) => {
@@ -148,7 +172,7 @@ export function backToContext(): void {
 
 // ------------------------------------------------------------------ session
 export function themeNow(): (typeof Content.THEMES)[string] {
-  return Content.THEMES[settings.theme] ?? Content.THEMES.ember!;
+  return Content.THEMES[game?.cfg.theme ?? settings.theme] ?? Content.THEMES.ember!;
 }
 export function startGame(cfg: Cfg, mode: string, lesson?: Lesson | null): void {
   const state = Rules.createGame(cfg);
@@ -157,11 +181,13 @@ export function startGame(cfg: Cfg, mode: string, lesson?: Lesson | null): void 
     commands: [], hashes: [{ tick: 0, hash: Rules.hashState(state) }], cmdIds: new Set(), cmdSeq: 0, undoStack: [],
     over: false, paused: true, prev: null, invalidCount: 0, speed: Number(settings.speed) || 1, urgentSeen: new Set(),
     replayT0: Date.now(), sub: 0, countdown: { beat: 0, left: 0 }, lessonEndIn: -1, resultsIn: -1, pendingResults: null,
+    streak: 0, bestStreak: 0, pops: [], queuedServe: null,
   };
   app.screen = null;
   app.drawer = null;
   app.results = null;
   app.padIdx = 0;
+  app.trayDish = null;
   ui.setFocus(null);
   audio.start();
   audio.setPaused(false);
@@ -178,10 +204,17 @@ export function lessonStepText(): string {
   return step ? t("ls." + l.id + "." + l.step, null, step.text) : "";
 }
 
-/** One beat of the 3-2-1 countdown every 640 ms (200 ms with reduced motion). */
+/** Persistent label for the active 3-2-1 countdown beat (never disappears early on low-FPS devices). */
+export function countdownLabel(g: Game | null): string | null {
+  if (!g?.countdown || g.countdown.beat <= 0) return null;
+  const seq = ["3", "2", "1", t("banner.start")];
+  return seq[Math.min(g.countdown.beat - 1, seq.length - 1)] ?? null;
+}
+
+/** One beat of the 3-2-1 countdown every 640 ms (200 ms with reduced motion; 2× speed halves wait). */
 function countdownStep(g: Game): void {
   const cd = g.countdown!;
-  if (cd.left > 0) { cd.left--; return; }
+  if (cd.left > 0) { cd.left = Math.max(0, cd.left - g.speed); return; }
   const seq = ["3", "2", "1", t("banner.start")];
   if (cd.beat < seq.length) {
     const last = cd.beat === seq.length - 1;
@@ -197,9 +230,13 @@ function countdownStep(g: Game): void {
 
 export function dispatch(cmd: Command, silent = false): { ok: boolean; reason?: string } {
   const g = game;
-  if (!g || g.over || g.paused) return { ok: false, reason: "not-active" };
-  const id = "c" + g.state.tick + "-" + (++g.cmdSeq); // monotonic: survives undo filtering
+  if (!g || g.over || g.paused) {
+    if (g && !g.over && g.countdown && !app.screen && !silent) { audio.play("invalid"); toast(t("inv.not-active"), true); } // the 3-2-1 is still running
+    return { ok: false, reason: "not-active" };
+  }
+  const id ="c" + g.state.tick + "-" + (++g.cmdSeq); // monotonic: survives undo filtering
   if (g.cmdIds.has(id)) return { ok: false, reason: "duplicate" };
+  const before = g.cfg.mechanics.undo ? { state: Rules.serialize(g.state), commands: g.commands.length, hashes: g.hashes.length } : null;
   const res = Rules.applyCommand(g.state, cmd);
   if (!res.ok) {
     g.invalidCount++;
@@ -207,32 +244,32 @@ export function dispatch(cmd: Command, silent = false): { ok: boolean; reason?: 
     return res;
   }
   g.cmdIds.add(id);
-  g.commands.push({ tick: g.state.tick, id, cmd: { type: cmd.type, table: cmd.table, item: cmd.item, x: cmd.x, y: cmd.y } });
+  g.queuedServe = null;
+  g.commands.push({ tick: g.state.tick, id, cmd: { ...cmd } });
   if (cmd.type === "buy" && cmd.item === "expand") audio.play("expand"); // the wall comes down
   else if (cmd.type === "buy" && cmd.item === "helper") audio.play("hire"); // apron on
   else if (cmd.type === "buy" || cmd.type === "resign") audio.play("buy");
   else audio.play("cmd"); // every committed action gets an ack
-  if (g.mode === "practice" || g.mode === "learn") pushUndo();
+  if (cmd.type === "buy" && cmd.item) pushPop(g, { text: buyLabel(cmd.item), kind: "buy", dur: 1.4 });
+  if (before) {
+    g.undoStack.push(before);
+    if (g.undoStack.length > 120) g.undoStack.shift();
+  }
   checkLessonEvent(cmd);
   refreshHighlights();
   render.sync(g.state, g.prev, 1);
   return res;
 }
 
-// Rewind (where the rules allow it): a snapshot before every accepted command.
-function pushUndo(): void {
-  const g = game!;
-  if (!g.cfg.mechanics.undo) return;
-  g.undoStack.push(Rules.serialize(g.state));
-  if (g.undoStack.length > 120) g.undoStack.shift();
-}
 export function undo(): void {
   const g = game;
   if (!g || g.over || g.paused) return;
   if (!g.cfg.mechanics.undo || !g.undoStack.length) { toast(t(g.cfg.mechanics.undo ? "undo.none" : "undo.na"), true); return; }
-  g.state = Rules.deserialize(g.undoStack.pop()!);
+  const previous = g.undoStack.pop()!;
+  g.state = Rules.deserialize(previous.state);
   g.prev = null; // positions jumped: no interpolation from the old timeline
-  g.commands = g.commands.filter((c) => c.tick <= g.state.tick);
+  g.commands.length = previous.commands;
+  g.hashes.length = previous.hashes;
   render.build(g.state, themeNow(), g.cfg.seed);
   audio.play("undo");
   toast(t("undo.done"));
@@ -246,6 +283,16 @@ export function doHint(): void {
   audio.play("hint");
   if (h.action && h.action.type === "serve") render.setHighlights(["table:" + h.action.table]);
 }
+/** Pick up — but when the tray already holds a dish and the kitchen has none, the
+ * useful answer is where to take it: the hint toast, with that table's ring lit. */
+export function pickupTap(): void {
+  const g = game, p = g?.state.waiters[0];
+  if (g && p && !g.over && !g.paused && g.state.stock <= 0) {
+    if (p.carrying > 0 && Rules.hint(g.state).action?.type === "serve") { doHint(); return; }
+    if (p.carrying === 0 && g.state.stoves.some((s) => s.progress > 0)) { toast(t("hint.cooking")); return; }
+  }
+  dispatch({ type: "pickup" });
+}
 export function toggleSpeed(): void {
   const g = game;
   if (!g || g.over) return;
@@ -253,7 +300,39 @@ export function toggleSpeed(): void {
   toast(t("toast.speed", { n: g.speed }));
 }
 export function serveTable(id: number): void {
-  if (game && id < game.state.tables.length) dispatch({ type: "serve", table: id });
+  if (!game || id >= game.state.tables.length) return;
+  const g = game, st = g.state, tb = st.tables[id];
+  if (!g.over && !g.paused && tb && tb.open) {
+    const seating = st.guests.some((x) => x.tableId === id && x.status === "queue");
+    const waiting = st.guests.some((x) => x.tableId === id && x.status === "seated");
+    const cookingEmpty = waiting && st.stock + st.waiters[0]!.carrying === 0 && st.stoves.some((s) => s.progress > 0);
+    if (seating || cookingEmpty) {
+      g.queuedServe = { table: id, untilTick: st.tick + 45 };
+      audio.play("cmd");
+      if (cookingEmpty) toast(t("hint.cooking"));
+      else toast(t("gp.serve", { n: id + 1 }));
+      return;
+    }
+  }
+  const selected = app.trayDish;
+  if (selected && game.state.waiters[0]?.tray?.includes(selected)) {
+    if (dispatch({ type: "serve", table: id, dish: selected }).ok) app.trayDish = null;
+  } else dispatch({ type: "serve", table: id });
+}
+
+function prepFromPan(pan: Recipe["pan"]): void {
+  const state = game?.state;
+  if (!state?.kitchen) return;
+  const available = Rules.legalActions(state).filter((act) => act.type === "prep" && act.dish && Rules.RECIPES[act.dish].pan === pan);
+  const waiting = state.guests.filter((guest) => guest.status === "seated").sort((a, b) => a.patience - b.patience);
+  for (const guest of waiting) {
+    const action = available.find((act) => act.dish && guest.order?.includes(act.dish) &&
+      ((guest.delivered?.filter((dish) => dish === act.dish).length ?? 0) <
+       (guest.order?.filter((dish) => dish === act.dish).length ?? 0)) &&
+      !state.kitchen!.stock[act.dish] && !state.kitchen!.prepared[act.dish]);
+    if (action) { dispatch({ type: "prep", dish: action.dish }); return; }
+  }
+  if (available.length) dispatch({ type: "prep", dish: available[0]!.dish });
 }
 
 // ------------------------------------------------------------------ lessons
@@ -285,6 +364,15 @@ function tick(g: Game): void {
   g.prev = g.state.waiters.map((w) => ({ id: w.id, x: w.x, y: w.y }));
   Rules.step(g.state);
   drainEvents(g);
+  if (g.queuedServe && !g.over && !g.state.terminal) {
+    if (g.state.tick > g.queuedServe.untilTick) {
+      g.queuedServe = null;
+    } else if (Rules.legalActions(g.state).some((a) => a.type === "serve" && a.table === g.queuedServe!.table)) {
+      const target = g.queuedServe.table;
+      g.queuedServe = null;
+      dispatch({ type: "serve", table: target }, true);
+    }
+  }
   if (g.state.tick % 50 === 0) g.hashes.push({ tick: g.state.tick, hash: Rules.hashState(g.state) });
   if (g.state.terminal) onTerminal();
 }
@@ -293,14 +381,32 @@ function drainEvents(g: Game): void {
   for (const e of evs) {
     if (e.t === "cmd") continue;
     audio.play(e.t);
-    if (e.t === "serve" || e.t === "win" || e.t === "lose") render.event(e.t);
+    if (e.t === "serve" || e.t === "win" || e.t === "lose") render.event(e.t, e.table);
     const l = g.lesson;
     if (l) {
       if (e.t === "serve" && l.pendingServe) { l.pendingServe = false; advanceLesson(); }
       if (e.t === "pickup" && l.pendingPickup) { l.pendingPickup = false; advanceLesson(); }
     }
-    if (e.t === "serve") announce(t("an.served", { n: e.pay ?? 0 }));
-    if (e.t === "leave-angry") announce(t("an.angry"));
+    if (e.t === "serve") {
+      g.streak++;
+      if (g.streak > g.bestStreak) g.bestStreak = g.streak;
+      const pay = e.pay ?? 0;
+      const tip = e.tip ?? 0;
+      const parts: string[] = [];
+      if (tip > 0) parts.push(`+${tip}`);
+      if (g.streak >= 2) parts.push(`×${g.streak}`);
+      pushPop(g, { text: `+${pay}c`, sub: parts.length ? parts.join(" · ") : undefined, table: e.table, kind: "earn", dur: 1.35 });
+      announce(t("an.served", { n: pay }));
+    }
+    if (e.t === "course" && e.dish && e.table != null) {
+      const vars = { dish: dishName(e.dish), n: e.table + 1 };
+      announce(t("service.courseLanded", vars, `${vars.dish} delivered to table ${vars.n}`));
+    }
+    if (e.t === "leave-angry") {
+      g.streak = 0;
+      pushPop(g, { text: "−10", table: e.table, kind: "loss", dur: 1.35 });
+      announce(t("an.angry"));
+    }
   }
   evs.length = 0;
 }
@@ -358,6 +464,9 @@ function onTerminal(): void {
   } else if (g.mode === "practice") {
     const key = g.cfg.id.replace("practice-", "");
     if (st.score.total > (p.practiceBest[key] ?? 0)) p.practiceBest[key] = st.score.total;
+  } else if (g.mode === "campaign" && p.campaign) {
+    p.campaign = Content.finishCampaignDay(p.campaign, g.cfg, term);
+    app.servicePlan = Content.campaignPlan(p.campaign);
   }
   const unlocked = checkAchievements(term);
   platform.persist();
@@ -370,7 +479,7 @@ function onTerminal(): void {
   };
   if (g.cfg.ranked) recordLocal(envelope);
   const local = g.cfg.ranked ? Store.loadBoards().entries.filter((e) => e.cfgId === g.cfg.id) : [];
-  g.pendingResults = { term, unlocked, envelope, cfg: g.cfg, mode: g.mode, lb: null, posting: false, local };
+  g.pendingResults = { term, earned: st.earned, bestStreak: g.bestStreak, unlocked, envelope, cfg: g.cfg, mode: g.mode, lb: null, posting: false, local };
   g.resultsIn = 54; // 900 ms
 }
 function recordLocal(env: { terminal: { score: { total: number } }; sessionId: string; invalid: number; durationMs: number; cfgId: string; playerId?: string }): void {
@@ -402,7 +511,7 @@ function openResults(view: ResultsView): void {
   app.screen = null;
   showScreen("results");
   // Signed in, every finished run but a lesson goes to the StarHermit high-score board.
-  if (view.mode !== "learn" && platform.signedIn()) {
+  if (view.mode !== "learn" && view.mode !== "campaign" && platform.signedIn()) {
     view.posting = true;
     void platform.postLeaderboard(view.term.score.total).then((r) => { view.lb = r; view.posting = false; });
   }
@@ -414,6 +523,12 @@ export function endGame(): void {
   g.paused = false;
   Rules.applyCommand(g.state, { type: "resign" });
   if (g.state.terminal) onTerminal();
+}
+export function restartCurrent(): void {
+  const g = game;
+  if (!g) return;
+  const lesson = g.mode === "learn" ? Content.LESSONS.find((l) => l.cfg.id === g.cfg.id) ?? null : null;
+  startGame(g.cfg, g.mode, lesson);
 }
 export function playAgain(): void {
   const r = app.results;
@@ -427,8 +542,54 @@ export function nextStage(): Cfg | null {
   const idx = Content.JOURNEY.findIndex((c) => c.id === r.cfg.id);
   return idx >= 0 && idx + 1 < Content.JOURNEY.length ? Content.JOURNEY[idx + 1]! : null;
 }
+export function nextLesson(): Lesson | null {
+  const r = app.results;
+  if (!r || r.mode !== "learn") return null;
+  const idx = Content.LESSONS.findIndex((l) => l.cfg.id === r.cfg.id);
+  return idx >= 0 && idx + 1 < Content.LESSONS.length ? Content.LESSONS[idx + 1]! : null;
+}
 export function startPractice(difficulty: string): void {
   startGame(Content.practiceCfg(difficulty, RNG.hashString(sessionId + Date.now()) >>> 0), "practice");
+}
+
+export function openCampaign(): void {
+  const run = campaignRun() ?? Content.createCampaign(RNG.hashString(sessionId + Date.now()) >>> 0);
+  if (!platform.progress.campaign) app.newCampaign = run;
+  app.servicePlan = Content.campaignPlan(run);
+  showScreen("campaign");
+}
+
+export function campaignRun(): Campaign | null { return platform.progress.campaign ?? app.newCampaign; }
+
+platform.onProgressMerged(() => {
+  if (app.screen === "campaign" && app.newCampaign && platform.progress.campaign) {
+    app.newCampaign = null;
+    app.servicePlan = Content.campaignPlan(platform.progress.campaign);
+  }
+});
+
+export function restartCampaign(): void {
+  if (!platform.progress.campaign || Content.campaignRoom(platform.progress.campaign)) return;
+  platform.progress.campaign = Content.createCampaign(RNG.hashString(sessionId + Date.now()) >>> 0);
+  platform.persist();
+  openCampaign();
+}
+
+export function changeServicePlan(changes: Partial<ServicePlan>): void {
+  const run = campaignRun();
+  if (run) app.servicePlan = Content.campaignPlan(run, { ...app.servicePlan, ...changes });
+}
+
+export function startCampaignDay(): void {
+  const run = campaignRun();
+  if (!run || !Content.campaignRoom(run) || (!platform.progress.campaign && platform.importingSave())) return;
+  const plan = Content.campaignPlan(run, app.servicePlan ?? undefined);
+  const cfg = Content.campaignCfg(run, plan);
+  if (!cfg) return;
+  app.newCampaign = null;
+  platform.progress.campaign = Content.planCampaignDay(run, plan);
+  platform.persist();
+  startGame(cfg, "campaign");
 }
 
 // ------------------------------------------------------------------ pause
@@ -451,7 +612,33 @@ export function resumeGame(): void {
 function describeAction(a: Legal): string {
   if (a.type === "serve") return t("gp.serve", { n: (a.table ?? 0) + 1 });
   if (a.type === "pickup") return t("gp.pickup");
+  if (a.type !== "buy") return kitchenActionLabel(a);
   return t("gp.buy", { item: buyLabel(a.item!), n: a.cost ?? 0 });
+}
+
+export function kitchenActionLabel(a: Legal): string {
+  const dish = a.dish ? dishName(a.dish) : "";
+  if (a.type === "pickup") return t("service.take", { dish }, `Take ${dish}`);
+  if (a.type === "prep") {
+    const chop = a.dish && Rules.RECIPES[a.dish].prep === "chop";
+    return t(chop ? "service.chop" : "service.mix", { dish }, chop ? `Chop for ${dish}` : `Mix for ${dish}`);
+  }
+  if (a.type === "send") {
+    const n = (a.table ?? 0) + 1;
+    return t("service.send", { dish, n }, `Send ${dish} to table ${n}`);
+  }
+  if (a.type === "link") {
+    const name = String(a.appliance || "");
+    const appliance = t(`service.appliance.${name}`, null, name);
+    const cost = a.cost ?? 0;
+    return t("service.link", { appliance, cost }, `Link ${appliance} for ${cost} coins`);
+  }
+  if (a.type === "clean") return t("service.clean", null, "Wipe the pass");
+  if (a.type === "check") {
+    const n = (a.stove ?? 0) + 1;
+    return t("service.check", { n }, `Check stove ${n}`);
+  }
+  return "";
 }
 function cycle(step: number): void {
   const legal = game ? Rules.legalActions(game.state) : [];
@@ -463,7 +650,8 @@ function commitPad(): void {
   const legal = game ? Rules.legalActions(game.state) : [];
   if (!legal.length) return;
   const a = legal[app.padIdx % legal.length]!;
-  dispatch(a.type === "serve" ? { type: "serve", table: a.table } : a.type === "buy" ? { type: "buy", item: a.item } : { type: "pickup" });
+  const { type, table, item, dish, appliance, stove } = a;
+  dispatch({ type, table, item, dish, appliance, stove });
 }
 
 // ------------------------------------------------------------------ input
@@ -480,12 +668,13 @@ onAction((e) => {
     else if (app.screen && app.screen !== "title" && app.screen !== "results") showScreen("title");
     return;
   }
+  if (a === "speed" && game && !game.over && !app.screen) { toggleSpeed(); return; }
   if (!playing()) return;
   if (ui.focused()) ui.setFocus(null);
   const m = /^table(\d)$/.exec(a);
   if (m) { serveTable(Number(m[1]) - 1); return; }
   switch (a) {
-    case "pickup": dispatch({ type: "pickup" }); break;
+    case "pickup": pickupTap(); break;
     case "hint": doHint(); break;
     case "undo": undo(); break;
     case "speed": toggleSpeed(); break;
@@ -493,6 +682,10 @@ onAction((e) => {
     case "prev_action": cycle(-1); break;
     case "next_action": cycle(1); break;
     case "commit": commitPad(); break;
+    case "buy_tray": dispatch({ type: "buy", item: "capacity" }); break;
+    case "buy_helper": dispatch({ type: "buy", item: "helper" }); break;
+    case "buy_stove": dispatch({ type: "buy", item: "stove" }); break;
+    case "buy_expand": dispatch({ type: "buy", item: "expand" }); break;
   }
 });
 
@@ -503,6 +696,7 @@ onAction((e) => {
 let down: { at: number; x: number; y: number } | null = null;
 let lastTouch = -1e9;
 function boardDown(x: number, y: number): void {
+  if (game?.countdown && !game.over && !app.screen && !ui.pointerOver()) { audio.play("invalid"); toast(t("inv.not-active"), true); }
   down = playing() && !ui.pointerOver() ? { at: now(), x, y } : null;
 }
 function boardUp(x: number, y: number): void {
@@ -512,8 +706,9 @@ function boardUp(x: number, y: number): void {
   if (now() - d.at > 0.6 || Math.hypot(x - d.x, y - d.y) > 10 * frame().scale) return;
   const hit = render.pick(x, y);
   if (!hit) return;
-  if (hit.kind === "table") dispatch({ type: "serve", table: hit.id });
-  else if (hit.kind === "stove") dispatch({ type: "pickup" });
+  if (hit.kind === "table") serveTable(hit.id);
+  else if (hit.kind === "stove") pickupTap();
+  else if (hit.kind === "prep") prepFromPan(hit.pan);
   else dispatch({ type: "goto", x: hit.x, y: hit.y });
 }
 onPointerButton((e) => {

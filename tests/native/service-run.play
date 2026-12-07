@@ -1,0 +1,34 @@
+# viewport 390x844
+until 450 =Service run
+click =Service run
+until 180 Counter Kitchen
+expect Recipe book
+expect Soup
+expect Grill plate
+click =Table 2
+until 60 2 tables
+click =Table 4
+until 60 3 tables
+save service-plan
+click =Start service
+until 500 Table 1: Soup
+expect Menu
+click =Kitchen
+until 150 Chop for Soup
+click =Chop for Soup
+until 550 Take Soup
+key KeyU 2
+until 120 Soup 0
+click =Chop for Soup
+until 550 Take Soup
+key Digit1 2
+frames 150
+click =Mix for Grill plate
+until 550 Take Grill plate
+until 1100 Table 1: Grill plate
+save service-second-order
+key Digit1 2
+until 650 Goal reached!
+click =Service plan
+until 300 Service 2 of 9
+save service-day-two
