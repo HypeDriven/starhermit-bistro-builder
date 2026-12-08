@@ -11,7 +11,7 @@
 | Genre | Real-time restaurant management / time-management puzzle |
 | Players | One waiter with optional autonomous helpers. Ranked services use asynchronous score comparison. |
 | Session | 90 s (Solo Sprint) to 5 min (Marathon); a Journey stage is 2–4 min; a Learn lesson under 1 min |
-| Platforms | StarHermit engine 1.58.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
+| Platforms | StarHermit engine 1.59.0 script game: natively in the StarHermit client and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
 | Rendering | `starhermit:scene` (the three.js model) diorama with fully procedural geometry, plus a `starhermit:ui` "station mirror" that is a complete playable text twin of the board |
 | Simulation | Fixed 100 ms tick (every 6 of the runtime's 60 Hz fixed steps), seeded, deterministic, replay envelope recorded per run |
 
@@ -19,7 +19,7 @@
 
 | Path | Role |
 |---|---|
-| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, the 22 `control.*` actions with their `engine.gamepad.*` defaults and groups, `server=score-script.js`, `cover=cover.jpg` |
+| `starhermit.txt` | Manifest: `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.59.0`, `engine.minor=59`, capabilities `platform,storage,clipboard`, the 22 `control.*` actions with their `engine.gamepad.*` defaults and groups, `server=score-script.js`, `cover=cover.jpg` |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: session (fixed-step ticks, command dispatch + replay envelope, rewind, lessons, urgency cues, terminal → progression, achievements, local score comparison), screen state machine, input routing (actions, gamepad action picker, board taps), lifecycle |
 | `native/screens.ts` | `starhermit:ui`: header chips, objective and station rails / drawers, action tray, banner, toast, caption line, every screen |
@@ -355,9 +355,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.58.0
+## Engine 1.59.0
 
-Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Directional key-light shadows use 1.58.0 PCSS contact-hardening penumbras (`shadow.penumbra`) on shadow-enabled graphics levels, with automatic ray-traced shadows on supported Vulkan devices and mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.59.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Directional key-light shadows use PCSS contact-hardening penumbras (`shadow.penumbra`) on shadow-enabled graphics levels, with automatic ray-traced shadows on supported Vulkan devices and mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
