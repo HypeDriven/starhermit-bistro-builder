@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:57.800562+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T13:15:29.338804+00:00",
+    "coverArtUpdatedAt": "2026-12-18T14:37:32.320828+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T13:15:29.320098+00:00",
+      "deployedAt": "2026-12-18T14:37:32.306017+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Cook dishes, serve hungry guests, and upgrade your bistro to meet each service's earnings goal.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T13:15:29.461Z",
-  "sourceCommit": "2d87558367ab0cee006dcb442e3f64242399b3f0",
-  "bytesReceived": 3610263,
-  "archiveSha256": "d842728e60e3b9e31c38701a89ef5ff951022835823bab50e07c866945f8c317",
+  "publishedAt": "2026-12-18T14:37:32.442Z",
+  "sourceCommit": "2a4b7170974b033c5388ea80c72b72d460a3b7ad",
+  "bytesReceived": 3610228,
+  "archiveSha256": "4fb02931f88674a418ac0d333d760dbd0951a107f96129aa16d0d2eac1af3bcc",
   "indexSha256": "df184beeca94a081f08474507f030c79c89cb0302c83890eacae9d11749e8b16",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3610263,
+    "bytesReceived": 3610228,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
